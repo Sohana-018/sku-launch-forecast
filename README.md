@@ -16,25 +16,27 @@ buy too much and we clear the leftover at markdown (loss).
 Given only the new product's attributes (category, price band, brand tier, launch month,
 marketing flag):
 
-1. **Similarity finder** - encode attributes as normalized numbers and find the 5 closest past
-   launches (category weighted highest, then price band and seasonality).
+1. **Similarity finder** - encode attributes as numbers and find the 5 closest past launches
+   (category weighted highest, then price band).
 2. **Blended launch curve** - average those launches' week 1-8 sales, closer ones counting
    more, to get a base forecast.
-3. **Quantile model band** - three gradient-boosting models (10th / 50th / 90th percentile)
-   trained on all past (product, week) rows add a low-to-high uncertainty band.
+3. **Quantile model band (with leave-one-out analogue features)** - for each training SKU,
+   compute its leave-one-out analogue blend (weeks 1-8) from its 5 nearest neighbours excluding
+   itself and pass it as an input feature to three gradient-boosting models (10th / 50th / 90th
+   percentile); for a new SKU, pass its 5-neighbour blend from history.
 4. **Buy rule** - the newsvendor critical ratio, `stockout cost / (stockout + markdown cost)`,
-   picks the demand quantile to buy at, per week.
+   picks the point of the band to buy at, per week.
 5. **Check and explain** - leave-one-out backtest WAPE across products, SKU-grouped
-   cross-validation WAPE and band coverage on unseen products, and feature importances for the
-   top demand drivers.
+   cross-validation (`GroupKFold` by `sku_id`) WAPE and band coverage on unseen products with no
+   leakage, and **SHAP** (`shap.TreeExplainer` on the P50 model) for the top demand drivers.
 
 ## Results (sample data)
 
-Evaluated on `data/sample_sales.csv` (64 synthetic products, 8 weeks each) with strict SKU-level holdout (no weeks from test products in training):
+Evaluated on `data/sample_sales.csv` (64 synthetic products, 8 weeks each) with leak-free SKU-grouped cross-validation:
 
-- **Similarity blend leave-one-out WAPE:** `18.7%`
-- **Quantile model WAPE (8-fold SKU-grouped CV):** `14.4%`
-- **P10-P90 band coverage on unseen products:** `69%` (target `80%`)
+- **Blend leave-one-out WAPE (64 SKUs):** `21.2%`
+- **Model WAPE (8-fold SKU-grouped CV):** `13.9%`
+- **Band coverage on unseen products:** `70%` (target `80%`)
 
 ## How to run
 
