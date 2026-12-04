@@ -51,15 +51,17 @@ def features(category, price_band, brand_tier, launch_month, marketing):
 def analogue_blends(pool_features, pool_sales):
     """Leave-one-out blend: each SKU from its 5 nearest neighbours, excluding itself."""
     blends = np.zeros_like(pool_sales)
+    mean_dists = np.zeros(len(pool_features))
     for i in range(len(pool_features)):
         rest_f = np.delete(pool_features, i, axis=0)
         rest_s = np.delete(pool_sales, i, axis=0)
         d = np.linalg.norm(rest_f - pool_features[i], axis=1)
         near = np.argsort(d)[:5]
+        mean_dists[i] = d[near].mean()
         w = 1.0 / (d[near] + 0.25)
         w = w / w.sum()
         blends[i] = (rest_s[near] * w[:, None]).sum(axis=0)
-    return blends
+    return blends, mean_dists
 
 
 @st.cache_resource
@@ -70,7 +72,10 @@ def load_and_train():
                                       r.launch_month, r.marketing)
                              for r in df.itertuples()])
     sku_sales = df[WEEKS].to_numpy(dtype=float)
-    loo = analogue_blends(sku_features, sku_sales)
+    loo, loo_mean_dists = analogue_blends(sku_features, sku_sales)
+    conf_threshold = float(np.percentile(loo_mean_dists, 75))
+    cat_avg = {cat: sku_sales[df["category"].to_numpy() == cat].mean(axis=0)
+               for cat in df["category"].unique()}
 
     rows, ys = [], []
     for i in range(len(df)):
@@ -81,26 +86,33 @@ def load_and_train():
     y = np.array(ys)
     models = {a: GradientBoostingRegressor(loss="quantile", alpha=a, **GBDT_PARAMS).fit(X, y)
               for a in (0.1, 0.5, 0.9)}
-    return df, sku_features, X, models
+    return df, sku_features, X, models, conf_threshold, cat_avg
 
 
 def forecast_new_sku(new_sku):
-    """Steps 1-4 of the notebook for one new SKU. Returns a dict of results."""
-    df, sku_features, X, models = load_and_train()
+    """Steps 1-4 of the notebook for one new SKU, with confidence-aware fallback."""
+    df, sku_features, X, models, conf_threshold, cat_avg = load_and_train()
     new_f = features(**new_sku)
 
-    # Step 1: 5 most similar past launches
+    # Step 1: 5 most similar past launches + confidence check
     dist = np.linalg.norm(sku_features - new_f, axis=1)
     idx = np.argsort(dist)[:5]
     nearest = df.iloc[idx].copy()
     nearest["distance"] = dist[idx].round(2)
 
-    # Step 2: blended launch curve (closer = more weight)
+    mean_dist = float(dist[idx].mean())
+    is_low_conf = mean_dist > conf_threshold
+    confidence = "Low" if is_low_conf else "High"
+    reason = "closest analogue is far" if is_low_conf else "close analogues found in history"
+
+    # Step 2: blended launch curve (50/50 category-average fallback if low confidence)
     w = 1 / (dist[idx] + 1e-9)
     w = w / w.sum()
     blend = (nearest[WEEKS].to_numpy(dtype=float) * w[:, None]).sum(axis=0)
+    if is_low_conf:
+        blend = 0.5 * blend + 0.5 * cat_avg[new_sku["category"]]
 
-    # Step 3: quantile band, re-centred on (blend + median) / 2
+    # Step 3: quantile band, re-centred on (blend + median) / 2 (1.3x wider if low confidence)
     X_new = pd.DataFrame([np.append(new_f, [wk, blend[wk - 1]]) for wk in range(1, 9)],
                          columns=COLS)
     q10, q50, q90 = np.sort(np.vstack([models[a].predict(X_new) for a in (0.1, 0.5, 0.9)]), axis=0)
@@ -108,6 +120,9 @@ def forecast_new_sku(new_sku):
     safe = np.maximum(q50, 1e-9)
     low = mid * (q10 / safe)
     high = mid * (q90 / safe)
+    if is_low_conf:
+        low = np.maximum(0.0, mid - 1.3 * (mid - low))
+        high = mid + 1.3 * (high - mid)
 
     # Step 4: newsvendor buy quantity
     ratio = STOCKOUT_COST / (STOCKOUT_COST + MARKDOWN_COST)
@@ -121,7 +136,7 @@ def forecast_new_sku(new_sku):
     forecast = pd.DataFrame({"week": range(1, 9), "low (P10)": np.round(low),
                              "forecast (P50)": np.round(mid), "high (P90)": np.round(high),
                              "buy qty": buy}).set_index("week")
-    return nearest, forecast, ratio, drivers
+    return nearest, forecast, ratio, drivers, confidence, reason, mean_dist, conf_threshold
 
 
 def main():
@@ -139,7 +154,19 @@ def main():
         "marketing": int(st.sidebar.checkbox("Marketing campaign", value=True)),
     }
 
-    nearest, fc, ratio, drivers = forecast_new_sku(new_sku)
+    nearest, fc, ratio, drivers, confidence, reason, mean_dist, thresh = forecast_new_sku(new_sku)
+
+    if confidence == "Low":
+        st.warning(
+            f"**Confidence: Low** — {reason} "
+            f"(mean 5-NN distance `{mean_dist:.2f}` > threshold `{thresh:.2f}`). "
+            "Applying 50/50 category-average blend fallback and 1.3x wider P10-P90 band."
+        )
+    else:
+        st.success(
+            f"**Confidence: High** — {reason} "
+            f"(mean 5-NN distance `{mean_dist:.2f}` <= threshold `{thresh:.2f}`)."
+        )
 
     st.subheader("1. Five most similar past launches")
     st.dataframe(nearest[["sku_id", "category", "price_band", "brand_tier",

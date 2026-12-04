@@ -29,14 +29,19 @@ marketing flag):
 5. **Check and explain** - leave-one-out backtest WAPE across products, SKU-grouped
    cross-validation (`GroupKFold` by `sku_id`) WAPE and band coverage on unseen products with no
    leakage, and **SHAP** (`shap.TreeExplainer` on the P50 model) for the top demand drivers.
+6. **Confidence-aware similarity** - scores each new SKU by the mean distance to its 5 nearest
+   analogues against the 75th percentile of leave-one-out history distances (`1.20`). Above
+   threshold (`low confidence`, `"closest analogue is far"`), the app and notebook fall back
+   50/50 toward the category-average curve and widen the P10-P90 band by `1.3x` around P50.
 
 ## Results (sample data)
 
 Evaluated on `data/sample_sales.csv` (64 synthetic products, 8 weeks each) with leak-free SKU-grouped cross-validation:
 
 - **Blend leave-one-out WAPE (64 SKUs):** `21.2%`
-- **Model WAPE (8-fold SKU-grouped CV):** `13.9%`
-- **Band coverage on unseen products:** `70%` (target `80%`)
+- **Baseline SKU-grouped CV WAPE:** `13.9%` | **Band coverage:** `69.7%` (target `80%`)
+- **Confidence-aware SKU-grouped CV WAPE:** `14.8%` | **Band coverage:** `69.9%` (target `80%`)
+- **Normal vs. unusual SKU comparison:** `top / mid / mid / Oct / mkt=1` scores `high confidence` (`mean dist 0.63`, total buy `1,538` units); `jeans / high / value / Apr / mkt=0` scores `low confidence` (`mean dist 1.46`, `"closest analogue is far"`, total buy `687` units with wider band)
 
 ## Run the demo
 
