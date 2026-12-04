@@ -38,6 +38,22 @@ Evaluated on `data/sample_sales.csv` (64 synthetic products, 8 weeks each) with 
 - **Model WAPE (8-fold SKU-grouped CV):** `13.9%`
 - **Band coverage on unseen products:** `70%` (target `80%`)
 
+## Run the demo
+
+An interactive app that uses the same logic as `forecast.ipynb`. Pick a category, price band,
+brand tier, launch month and marketing flag, and it shows the 5 most similar past launches,
+the weeks 1-8 forecast band (P10 / P50 / P90), the buy quantity per week and in total, and the
+top SHAP demand drivers.
+
+```
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+Then open http://localhost:8501 in your browser. The first load takes a few seconds while the
+three quantile models train. Numbers come from the synthetic sample data in
+`data/sample_sales.csv`, not the organizers' dataset.
+
 ## How to run
 
 ```
@@ -49,6 +65,7 @@ Run all cells top to bottom. Everything runs on the included sample data; no dow
 
 ## Files
 
+- `app.py` - interactive Streamlit demo app
 - `forecast.ipynb` - the whole pipeline, step by step, with plots
 - `data/sample_sales.csv` - 64 synthetic past products (8 weeks of sales each)
 - `requirements.txt` - Python packages
