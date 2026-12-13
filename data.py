@@ -1,4 +1,4 @@
-"""Build the SKU launch training tables from historical attribute and sales CSVs."""
+"""Build the SKU launch training tables and load new SKUs from CSVs."""
 
 from __future__ import annotations
 
@@ -23,6 +23,16 @@ ATTR_COLS = [
 ]
 CURVE_COLS = ["sku_id", "week_number", "national_units"]
 MIN_LAUNCH_DATE = pd.Timestamp("2023-07-03")
+
+
+def _clean_attributes(df: pd.DataFrame) -> tuple[pd.DataFrame, int, int]:
+    """Strip/title-case colour and replace blank material with 'unknown'."""
+    cleaned = df.copy()
+    colours_before = int(cleaned["colour"].nunique())
+    cleaned["colour"] = cleaned["colour"].str.strip().str.title()
+    colours_after = int(cleaned["colour"].nunique())
+    cleaned["material"] = cleaned["material"].fillna("").str.strip().replace("", "unknown")
+    return cleaned, colours_before, colours_after
 
 
 def build_training_table(
@@ -67,10 +77,7 @@ def build_training_table(
     )
 
     # 5. Clean attributes: strip and title-case colour, replace blank material with "unknown".
-    colours_before = int(attrs["colour"].nunique())
-    attrs["colour"] = attrs["colour"].str.strip().str.title()
-    colours_after = int(attrs["colour"].nunique())
-    attrs["material"] = attrs["material"].fillna("").str.strip().replace("", "unknown")
+    attrs, colours_before, colours_after = _clean_attributes(attrs)
 
     # 6. Return curves and attrs with the requested columns.
     attrs = attrs[ATTR_COLS].copy()
@@ -84,5 +91,33 @@ def build_training_table(
     return curves, attrs
 
 
+def load_new_skus(
+    new_skus_path: str | Path = DATA_DIR / "new_skus.csv",
+) -> pd.DataFrame:
+    """Load new_skus.csv, apply history cleaning, and return ATTR_COLS without discontinued_date."""
+    new_skus = pd.read_csv(new_skus_path)
+    if "discontinued_date" in new_skus.columns:
+        new_skus = new_skus.drop(columns=["discontinued_date"])
+    new_skus, _, _ = _clean_attributes(new_skus)
+    return new_skus[ATTR_COLS].copy()
+
+
+def summarize_new_skus(new_skus: pd.DataFrame, attrs: pd.DataFrame) -> None:
+    """Print new SKU count, unseen attribute values, and blank material counts vs history."""
+    unseen_subcats = sorted(set(new_skus["sub_category"].dropna()) - set(attrs["sub_category"].dropna()))
+    unseen_tiers = sorted(set(new_skus["brand_tier"].dropna()) - set(attrs["brand_tier"].dropna()))
+    unseen_colours = sorted(set(new_skus["colour"].dropna()) - set(attrs["colour"].dropna()))
+    new_blanks = int((new_skus["material"] == "unknown").sum())
+    hist_blanks = int((attrs["material"] == "unknown").sum())
+
+    print(f"{len(new_skus):,} new SKUs")
+    print(f"sub-categories not in history ({len(unseen_subcats)}): {unseen_subcats}")
+    print(f"brand tiers not in history ({len(unseen_tiers)}): {unseen_tiers}")
+    print(f"colours not in history ({len(unseen_colours)}): {unseen_colours}")
+    print(f"blank materials: {new_blanks:,} in new_skus vs {hist_blanks:,} in history")
+
+
 if __name__ == "__main__":
-    build_training_table()
+    _, hist_attrs = build_training_table()
+    new_attrs = load_new_skus()
+    summarize_new_skus(new_attrs, hist_attrs)
