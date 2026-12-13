@@ -22,6 +22,15 @@ ATTR_COLS = [
     "marketing_spend_flag",
 ]
 CURVE_COLS = ["sku_id", "week_number", "national_units"]
+CALENDAR_COLS = [
+    "has_national_holiday",
+    "navratri_durga_puja_flag",
+    "diwali_week_flag",
+    "festive_sale_flag",
+    "eoss_sale_flag",
+    "wedding_season_flag",
+    "imd_season",
+]
 MIN_LAUNCH_DATE = pd.Timestamp("2023-07-03")
 
 
@@ -35,14 +44,43 @@ def _clean_attributes(df: pd.DataFrame) -> tuple[pd.DataFrame, int, int]:
     return cleaned, colours_before, colours_after
 
 
+def load_holiday_calendar(
+    calendar_path: str | Path = DATA_DIR / "holiday_calendar.csv",
+) -> pd.DataFrame:
+    """Load holiday_calendar.csv with parsed week_start dates."""
+    cal = pd.read_csv(calendar_path)
+    cal["week_start"] = pd.to_datetime(cal["week_start"])
+    return cal[["week_start", *CALENDAR_COLS]].drop_duplicates(subset=["week_start"])
+
+
+def _attach_calendar(
+    skus_with_launch: pd.DataFrame,
+    calendar: pd.DataFrame,
+) -> tuple[pd.DataFrame, int]:
+    """Build weeks 1-8 per SKU, left-join calendar on week_start, and count unmatched rows."""
+    base = skus_with_launch[["sku_id", "launch_date"]].copy()
+    base["launch_date"] = pd.to_datetime(base["launch_date"])
+    weeks_df = pd.DataFrame({"week_number": range(1, 9)})
+    grid = base.merge(weeks_df, how="cross")
+    grid["week_start"] = grid["launch_date"] + pd.to_timedelta(
+        7 * (grid["week_number"] - 1), unit="D"
+    )
+    cal_tagged = calendar.assign(_cal_found=True)
+    joined = grid.merge(cal_tagged, on="week_start", how="left")
+    missing = int(joined["_cal_found"].isna().sum())
+    return joined[["sku_id", "week_number", *CALENDAR_COLS]], missing
+
+
 def build_training_table(
     attrs_path: str | Path = DATA_DIR / "sku_attributes_history.csv",
     sales_path: str | Path = DATA_DIR / "weekly_sales_history.csv",
+    calendar_path: str | Path = DATA_DIR / "holiday_calendar.csv",
     verbose: bool = True,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Load, filter, aggregate, and clean SKU curves and attributes."""
+    """Load, filter, aggregate, attach holiday calendar, and clean SKU curves and attributes."""
     attrs = pd.read_csv(attrs_path)
     weekly = pd.read_csv(sales_path)
+    calendar = load_holiday_calendar(calendar_path)
 
     attrs["launch_date"] = pd.to_datetime(attrs["launch_date"])
     weekly["week_start"] = pd.to_datetime(weekly["week_start"])
@@ -76,6 +114,11 @@ def build_training_table(
         .reset_index(drop=True)
     )
 
+    # Attach holiday calendar on week_start = launch_date + 7*(week_number - 1).
+    hist_cal, hist_missing = _attach_calendar(attrs[["sku_id", "launch_date"]], calendar)
+    curves = curves.merge(hist_cal, on=["sku_id", "week_number"], how="left")
+    curves = curves[[*CURVE_COLS, *CALENDAR_COLS]].copy()
+
     # 5. Clean attributes: strip and title-case colour, replace blank material with "unknown".
     attrs, colours_before, colours_after = _clean_attributes(attrs)
 
@@ -87,6 +130,7 @@ def build_training_table(
         print(f"{len(curves):,} rows")
         print(f"{int(curves['national_units'].sum()):,} total units")
         print(f"colour values {colours_before} before cleaning, {colours_after} after")
+        print(f"history SKU-weeks with no calendar row: {hist_missing:,}")
 
     return curves, attrs
 
@@ -100,6 +144,20 @@ def load_new_skus(
         new_skus = new_skus.drop(columns=["discontinued_date"])
     new_skus, _, _ = _clean_attributes(new_skus)
     return new_skus[ATTR_COLS].copy()
+
+
+def build_new_sku_weeks(
+    new_skus_path: str | Path = DATA_DIR / "new_skus.csv",
+    calendar_path: str | Path = DATA_DIR / "holiday_calendar.csv",
+    verbose: bool = True,
+) -> pd.DataFrame:
+    """Build weeks 1-8 for new_skus and left-join holiday_calendar on week_start."""
+    raw_new = pd.read_csv(new_skus_path)
+    calendar = load_holiday_calendar(calendar_path)
+    new_weeks, new_missing = _attach_calendar(raw_new[["sku_id", "launch_date"]], calendar)
+    if verbose:
+        print(f"new SKU-weeks with no calendar row: {new_missing:,}")
+    return new_weeks
 
 
 def summarize_new_skus(new_skus: pd.DataFrame, attrs: pd.DataFrame) -> None:
@@ -121,3 +179,4 @@ if __name__ == "__main__":
     _, hist_attrs = build_training_table()
     new_attrs = load_new_skus()
     summarize_new_skus(new_attrs, hist_attrs)
+    build_new_sku_weeks()
