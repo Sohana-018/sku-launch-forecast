@@ -292,7 +292,7 @@ def test_baseline_loo_analogue_blends(sample_pool):
 
 def test_mode_validation():
     sku = BASELINE_CASES[0]["sku"]
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(ValueError, match="encoder"):
         similarity.features(sku, encoder=None, mode="final")
     with pytest.raises(ValueError):
         similarity.features(sku, encoder=None, mode="invalid")

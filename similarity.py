@@ -11,13 +11,41 @@ PRICE_NUM = {"low": 0, "mid": 1, "high": 2}
 BRAND_NUM = {"value": 0, "mid": 1, "premium": 2}
 VALID_MODES = ("baseline", "final")
 
+# Single colour canonicalisation map in the repo (CONTRACTS.md section 3)
+COLOUR_MAP = {
+    "black": "Black",
+    "white": "White",
+    "navy blue": "Navy Blue",
+    "navy": "Navy Blue",
+    "off white": "Off White",
+    "off-white": "Off White",
+    "multi-colour": "Multicolour",
+    "multi": "Multicolour",
+    "light blue wash": "Light Wash Blue",
+    "baby pink": "Pastel Pink",
+    "charcoal": "Charcoal Grey",
+    "mustard": "Mustard Yellow",
+    "gray": "Grey",
+}
+
+# Attribute weights for final-mode similarity vectors
+FINAL_WEIGHTS = {
+    "category": 2.0,
+    "sub_category": 3.0,
+    "price_band": 1.5,
+    "brand_tier": 1.0,
+    "colour": 0.75,
+    "material": 0.75,
+    "price_inr": 1.0,
+    "launch_month": 1.0,
+    "marketing_spend_flag": 1.0,
+}
+
 
 def _check_mode(mode: str) -> None:
-    """Validate similarity mode and guard unimplemented final mode."""
+    """Validate similarity mode."""
     if mode not in VALID_MODES:
         raise ValueError(f"Unknown mode {mode!r}; expected one of {VALID_MODES}")
-    if mode == "final":
-        raise NotImplementedError("final mode is not implemented yet")
 
 
 def _get_field(sku, name: str):
@@ -25,6 +53,65 @@ def _get_field(sku, name: str):
     if isinstance(sku, (Mapping, pd.Series)):
         return sku[name]
     return getattr(sku, name)
+
+
+def normalise_colour(raw) -> str:
+    """Trim and lower-case a raw colour, apply COLOUR_MAP, else title-case."""
+    if raw is None or pd.isna(raw):
+        return "Unknown"
+    key = str(raw).strip().lower()
+    if not key:
+        return "Unknown"
+    return COLOUR_MAP.get(key, key.title())
+
+
+def _clean_material(raw) -> str:
+    """Trim material string and map blanks/NaN to 'unknown'."""
+    if raw is None or pd.isna(raw):
+        return "unknown"
+    cleaned = str(raw).strip()
+    return cleaned if cleaned else "unknown"
+
+
+def _one_hot(value: str, vocab: list[str], weight: float) -> list[float]:
+    """Return weighted one-hot list; all zeros if value is unseen."""
+    return [weight if item == value else 0.0 for item in vocab]
+
+
+def fit_encoder(history_df: pd.DataFrame) -> dict:
+    """Fit category vocabularies and per-sub_category price scaling from history only."""
+    categories = sorted(history_df["category"].astype(str).str.strip().unique())
+    sub_categories = sorted(history_df["sub_category"].astype(str).str.strip().unique())
+    price_bands = sorted(history_df["price_band"].astype(str).str.strip().unique())
+    brand_tiers = sorted(history_df["brand_tier"].astype(str).str.strip().unique())
+    colours = sorted({normalise_colour(c) for c in history_df["colour"]})
+    materials = sorted({_clean_material(m) for m in history_df["material"]} | {"unknown"})
+
+    prices = pd.to_numeric(history_df["price_inr"]).astype(float)
+    price_stats: dict[str, dict[str, float]] = {}
+    sub_series = history_df["sub_category"].astype(str).str.strip()
+    for sub_cat, grp in prices.groupby(sub_series):
+        m = float(grp.mean())
+        s = float(grp.std(ddof=0))
+        use_std = 1.0 if (len(grp) < 2 or s == 0.0) else s
+        price_stats[sub_cat] = {"mean": m, "std": use_std}
+
+    return {
+        "category": categories,
+        "sub_category": sub_categories,
+        "price_band": price_bands,
+        "brand_tier": brand_tiers,
+        "colour": colours,
+        "material": materials,
+        "price_stats": price_stats,
+    }
+
+
+def has_unseen_attributes(sku, encoder: dict) -> bool:
+    """Return True if SKU colour or material is absent from fitted encoder lists."""
+    colour = normalise_colour(_get_field(sku, "colour"))
+    material = _clean_material(_get_field(sku, "material"))
+    return (colour not in encoder["colour"]) or (material not in encoder["material"])
 
 
 def season(month: int | float) -> float:
@@ -35,21 +122,56 @@ def season(month: int | float) -> float:
 def features(sku, encoder=None, mode: str = "baseline") -> np.ndarray:
     """Encode a SKU row/dict into a 1D feature vector for neighbour search."""
     _check_mode(mode)
-    del encoder  # unused in baseline mode
-    category = _get_field(sku, "category")
-    price_band = _get_field(sku, "price_band")
-    brand_tier = _get_field(sku, "brand_tier")
-    launch_month = _get_field(sku, "launch_month")
-    marketing = _get_field(sku, "marketing")
-    return np.array([
-        2.0 * (category == "top"),
-        2.0 * (category == "dress"),
-        2.0 * (category == "jeans"),
-        1.5 * PRICE_NUM[price_band],
-        1.0 * BRAND_NUM[brand_tier],
-        1.0 * season(launch_month),
-        1.0 * marketing,
-    ])
+    if mode == "baseline":
+        del encoder  # unused in baseline mode
+        category = _get_field(sku, "category")
+        price_band = _get_field(sku, "price_band")
+        brand_tier = _get_field(sku, "brand_tier")
+        launch_month = _get_field(sku, "launch_month")
+        marketing = _get_field(sku, "marketing")
+        return np.array([
+            2.0 * (category == "top"),
+            2.0 * (category == "dress"),
+            2.0 * (category == "jeans"),
+            1.5 * PRICE_NUM[price_band],
+            1.0 * BRAND_NUM[brand_tier],
+            1.0 * season(launch_month),
+            1.0 * marketing,
+        ])
+
+    if encoder is None:
+        raise ValueError("encoder is required in final mode")
+
+    category = str(_get_field(sku, "category")).strip()
+    sub_category = str(_get_field(sku, "sub_category")).strip()
+    price_band = str(_get_field(sku, "price_band")).strip()
+    brand_tier = str(_get_field(sku, "brand_tier")).strip()
+    colour = normalise_colour(_get_field(sku, "colour"))
+    material = _clean_material(_get_field(sku, "material"))
+    price_inr = float(_get_field(sku, "price_inr"))
+    launch_month = float(_get_field(sku, "launch_month"))
+    marketing = float(_get_field(sku, "marketing_spend_flag"))
+
+    if sub_category in encoder["price_stats"]:
+        stats = encoder["price_stats"][sub_category]
+        scaled_price = (price_inr - stats["mean"]) / stats["std"]
+    else:
+        scaled_price = 0.0
+    angle = 2.0 * np.pi * launch_month / 12.0
+
+    vec = [
+        *_one_hot(category, encoder["category"], FINAL_WEIGHTS["category"]),
+        *_one_hot(sub_category, encoder["sub_category"], FINAL_WEIGHTS["sub_category"]),
+        *_one_hot(price_band, encoder["price_band"], FINAL_WEIGHTS["price_band"]),
+        *_one_hot(brand_tier, encoder["brand_tier"], FINAL_WEIGHTS["brand_tier"]),
+        *_one_hot(colour, encoder["colour"], FINAL_WEIGHTS["colour"]),
+        *_one_hot(material, encoder["material"], FINAL_WEIGHTS["material"]),
+        FINAL_WEIGHTS["price_inr"] * scaled_price,
+        FINAL_WEIGHTS["launch_month"] * float(np.sin(angle)),
+        FINAL_WEIGHTS["launch_month"] * float(np.cos(angle)),
+        FINAL_WEIGHTS["marketing_spend_flag"] * marketing,
+    ]
+    return np.array(vec, dtype=float)
 
 
 def find_neighbours(
@@ -58,38 +180,64 @@ def find_neighbours(
     k: int = 5,
     exclude_index: int | None = None,
     mode: str = "baseline",
+    pool_sku_ids=None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Return (indices, distances) of the k nearest neighbours in pool_features."""
     _check_mode(mode)
     pool = np.asarray(pool_features, dtype=float)
     target = np.asarray(target_features, dtype=float)
+
+    if mode == "baseline":
+        if exclude_index is not None:
+            rest_f = np.delete(pool, exclude_index, axis=0)
+            rest_idx = np.delete(np.arange(len(pool)), exclude_index)
+            d = np.linalg.norm(rest_f - target, axis=1)
+            near = np.argsort(d)[:k]
+            return rest_idx[near], d[near]
+        distances = np.linalg.norm(pool - target, axis=1)
+        idx = np.argsort(distances)[:k]
+        return idx, distances[idx]
+
+    if pool_sku_ids is None:
+        raise ValueError("pool_sku_ids is required in final mode")
+
+    sku_ids = np.asarray([str(x).strip() for x in pool_sku_ids], dtype=str)
+    if len(sku_ids) != len(pool):
+        raise ValueError(
+            f"pool_sku_ids length ({len(sku_ids)}) must match pool_features ({len(pool)})"
+        )
+
+    pool_idx = np.arange(len(pool))
     if exclude_index is not None:
-        rest_f = np.delete(pool, exclude_index, axis=0)
-        rest_idx = np.delete(np.arange(len(pool)), exclude_index)
-        d = np.linalg.norm(rest_f - target, axis=1)
-        near = np.argsort(d)[:k]
-        return rest_idx[near], d[near]
+        pool = np.delete(pool, exclude_index, axis=0)
+        pool_idx = np.delete(pool_idx, exclude_index)
+        sku_ids = np.delete(sku_ids, exclude_index)
+
     distances = np.linalg.norm(pool - target, axis=1)
-    idx = np.argsort(distances)[:k]
-    return idx, distances[idx]
+    order = np.lexsort((sku_ids, distances))[:k]
+    return pool_idx[order], distances[order]
 
 
 def neighbour_weights(
     distances: np.ndarray,
-    eps: float = 1e-9,
+    eps: float | None = None,
     mode: str = "baseline",
 ) -> np.ndarray:
     """Compute normalised inverse-distance weights for neighbour curves."""
     _check_mode(mode)
+    if mode == "final":
+        eff_eps = 0.25
+    else:
+        eff_eps = 1e-9 if eps is None else eps
     d = np.asarray(distances, dtype=float)
-    w = 1.0 / (d + eps)
+    w = 1.0 / (d + eff_eps)
     return w / w.sum()
 
 
 def blend(
     neighbour_sales: np.ndarray,
     distances: np.ndarray,
-    eps: float = 1e-9,
+    eps: float | None = None,
     cat_avg: np.ndarray | None = None,
     is_low_conf: bool = False,
     mode: str = "baseline",
@@ -114,12 +262,15 @@ def confidence_threshold(
     k: int = 5,
     percentile: float = 75,
     mode: str = "baseline",
+    pool_sku_ids=None,
 ) -> float:
     """Compute the LOO mean k-NN distance percentile threshold."""
     _check_mode(mode)
     pool = np.asarray(pool_features, dtype=float)
     loo_mean_dists = np.array([
-        find_neighbours(pool[i], pool, k=k, exclude_index=i, mode=mode)[1].mean()
+        find_neighbours(
+            pool[i], pool, k=k, exclude_index=i, mode=mode, pool_sku_ids=pool_sku_ids
+        )[1].mean()
         for i in range(len(pool))
     ])
     return float(np.percentile(loo_mean_dists, percentile))
@@ -129,10 +280,15 @@ def confidence(
     distances: np.ndarray,
     threshold: float,
     mode: str = "baseline",
+    has_unseen: bool = False,
 ) -> tuple[bool, float, str, str]:
     """Evaluate confidence from neighbour distances against threshold."""
     _check_mode(mode)
     mean_dist = float(np.mean(distances))
+    if mode == "final" and has_unseen:
+        is_low_conf = True
+        reason = "closest analogue is far" if mean_dist > threshold else "unseen colour or material"
+        return is_low_conf, mean_dist, "low confidence", reason
     is_low_conf = mean_dist > threshold
     label = "low confidence" if is_low_conf else "high confidence"
     reason = "closest analogue is far" if is_low_conf else "close analogues found"
@@ -146,6 +302,7 @@ def analogue_blends(
     k: int = 5,
     eps: float = 0.25,
     mode: str = "baseline",
+    pool_sku_ids=None,
 ) -> np.ndarray:
     """Compute LOO blends when target_features is None, else target-vs-pool blends."""
     _check_mode(mode)
@@ -154,12 +311,21 @@ def analogue_blends(
     if target_features is None:
         blends = np.zeros_like(pool_s)
         for i in range(len(pool_f)):
-            near, d = find_neighbours(pool_f[i], pool_f, k=k, exclude_index=i, mode=mode)
+            near, d = find_neighbours(
+                pool_f[i],
+                pool_f,
+                k=k,
+                exclude_index=i,
+                mode=mode,
+                pool_sku_ids=pool_sku_ids,
+            )
             blends[i] = blend(pool_s[near], d, eps=eps, mode=mode)
         return blends
     targets = np.asarray(target_features, dtype=float)
     blends = np.zeros((len(targets), pool_s.shape[1]))
     for i in range(len(targets)):
-        near, d = find_neighbours(targets[i], pool_f, k=k, mode=mode)
+        near, d = find_neighbours(
+            targets[i], pool_f, k=k, mode=mode, pool_sku_ids=pool_sku_ids
+        )
         blends[i] = blend(pool_s[near], d, eps=eps, mode=mode)
     return blends
