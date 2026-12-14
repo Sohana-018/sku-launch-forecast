@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from config import HORIZON, MODE, TRAIN_CUTOFF
+
 REPO_DATA_DIR = Path(__file__).resolve().parent / "data"
 DATA_DIR = Path(os.environ.get("R4_DATA", REPO_DATA_DIR))
 TRAIN_OUTPUT_PATH = REPO_DATA_DIR / "train_clean.csv"
@@ -35,7 +37,7 @@ CALENDAR_COLS = [
 ]
 TRAIN_COLS = [*CURVE_COLS, *ATTR_COLS[1:], *CALENDAR_COLS]
 MIN_LAUNCH_DATE = pd.Timestamp("2023-07-03")
-SPLIT_DATE = pd.Timestamp("2025-07-07")
+SPLIT_DATE = pd.Timestamp(TRAIN_CUTOFF)
 
 
 def _clean_attributes(df: pd.DataFrame) -> tuple[pd.DataFrame, int, int]:
@@ -64,7 +66,7 @@ def _attach_calendar(
     """Build weeks 1-8 per SKU, left-join calendar on week_start, and count unmatched rows."""
     base = skus_with_launch[["sku_id", "launch_date"]].copy()
     base["launch_date"] = pd.to_datetime(base["launch_date"])
-    weeks_df = pd.DataFrame({"week_number": range(1, 9)})
+    weeks_df = pd.DataFrame({"week_number": range(1, HORIZON + 1)})
     grid = base.merge(weeks_df, how="cross")
     grid["week_start"] = grid["launch_date"] + pd.to_timedelta(
         7 * (grid["week_number"] - 1), unit="D"
@@ -95,17 +97,17 @@ def _prepare_history(
     merged = weekly.merge(attrs[["sku_id", "launch_date"]], on="sku_id", how="inner")
     merged["week_number"] = (merged["week_start"] - merged["launch_date"]).dt.days // 7 + 1
 
-    # Keep weeks 1 to 8 only, and sum units_sold across all clusters.
-    merged = merged[merged["week_number"].between(1, 8)]
+    # Keep weeks 1 to HORIZON only, and sum units_sold across all clusters.
+    merged = merged[merged["week_number"].between(1, HORIZON)]
     curves = (
         merged.groupby(["sku_id", "week_number"], as_index=False)["units_sold"]
         .sum()
         .rename(columns={"units_sold": "national_units"})
     )
 
-    # Keep only SKUs that have all 8 weeks present.
+    # Keep only SKUs that have all HORIZON weeks present.
     week_counts = curves.groupby("sku_id")["week_number"].nunique()
-    valid_skus = week_counts[week_counts == 8].index
+    valid_skus = week_counts[week_counts == HORIZON].index
     curves = (
         curves[curves["sku_id"].isin(valid_skus)]
         .sort_values(["sku_id", "week_number"])
