@@ -1,0 +1,46 @@
+"""Check 5 nearest neighbours in final mode for the first 3 new SKUs."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from similarity import features, find_neighbours, fit_encoder
+
+ROOT = Path(__file__).resolve().parent
+DATA_DIR = (
+    ROOT / "data"
+    if (ROOT / "data" / "sku_attributes_history.csv").exists()
+    else (ROOT / "pack" / "data" if (ROOT / "pack" / "data" / "sku_attributes_history.csv").exists() else ROOT / "data")
+)
+
+
+def main() -> None:
+    history = pd.read_csv(DATA_DIR / "sku_attributes_history.csv")
+    new_skus = pd.read_csv(DATA_DIR / "new_skus.csv")
+
+    encoder = fit_encoder(history)
+    pool_features = np.array(
+        [features(row, encoder, "final") for _, row in history.iterrows()],
+        dtype=float,
+    )
+
+    for _, sku in new_skus.head(3).iterrows():
+        target_features = features(sku, encoder, "final")
+        idx, dists = find_neighbours(
+            target_features,
+            pool_features,
+            k=5,
+            mode="final",
+            pool_sku_ids=history["sku_id"],
+        )
+        table = history.iloc[idx][["sub_category", "colour", "price_band"]].copy()
+        table["distance"] = [f"{d:.3f}" for d in dists]
+        print(f"{sku['sku_id']} | {sku['sku_name']} | {sku['sub_category']} | {sku['colour']}")
+        print(table.to_string(index=False))
+
+
+if __name__ == "__main__":
+    main()
