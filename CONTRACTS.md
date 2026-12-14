@@ -114,7 +114,14 @@ Truth is aggregated to national by `groupby(["sku_id", "week_number"])["actual_u
 2. **`features(sku, encoder, mode)`**:
    - **Inputs**: `sku` is a `pandas.Series` with the 12 attribute columns (`sku_id`, `sku_name`, `category`, `sub_category`, `colour`, `material`, `price_inr`, `price_band`, `brand_tier`, `launch_date`, `launch_month`, `marketing_spend_flag`); `encoder` holds the fitted settings (ordered category lists from training history and price scaling statistics); `mode` is `"baseline"` or `"final"`.
    - **Output**: 1D `numpy` `float` vector (`dtype=float`).
-   - **Baseline layout**: to be filled in from the existing code during the `similarity.py` refactor. It must reproduce the old features and neighbours exactly.
+   - **Vector layout — `"baseline"` mode** (7 floats, reproducing the original `features()` verbatim; `encoder` unused):
+     1. `2.0 * (category == "top")` (1)
+     2. `2.0 * (category == "dress")` (1)
+     3. `2.0 * (category == "jeans")` (1)
+     4. `1.5 * PRICE_NUM[price_band]` where `PRICE_NUM = {"low": 0, "mid": 1, "high": 2}` (1)
+     5. `1.0 * BRAND_NUM[brand_tier]` where `BRAND_NUM = {"value": 0, "mid": 1, "premium": 2}` (1)
+     6. `1.0 * (1 + 0.25 * cos(2 * pi * (launch_month - 10) / 12))` (1)
+     7. `1.0 * marketing` (1)
    - **Vector layout — `"final"` mode**:
      1. One-hot `category` (4)
      2. One-hot `sub_category` (12)
