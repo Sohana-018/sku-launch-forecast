@@ -122,16 +122,18 @@ Truth is aggregated to national by `groupby(["sku_id", "week_number"])["actual_u
      5. `1.0 * BRAND_NUM[brand_tier]` where `BRAND_NUM = {"value": 0, "mid": 1, "premium": 2}` (1)
      6. `1.0 * (1 + 0.25 * cos(2 * pi * (launch_month - 10) / 12))` (1)
      7. `1.0 * marketing` (1)
-   - **Vector layout — `"final"` mode**:
+   - **Vector layout — `"final"` mode** (`110` floats when fit on the 1,200 history SKUs; weights in `FINAL_WEIGHTS` in `similarity.py`):
      1. One-hot `category` (4)
      2. One-hot `sub_category` (12)
      3. One-hot `price_band` (3, enables direct `price_band` match)
      4. One-hot `brand_tier` (3)
-     5. One-hot `colour` (fitted history canonical list; all zeros if unseen)
-     6. One-hot `material` (fitted history list including `"unknown"`; all zeros if unseen)
-     7. Within-`sub_category` scaled `price_inr` (1, scaled using the `sub_category` mean/std or min/max from `encoder`)
+     5. One-hot `colour` (34 canonical colours from history after `normalise_colour`; all zeros if unseen)
+     6. One-hot `material` (50 from history: 49 non-blank + `"unknown"`; all zeros if unseen)
+     7. Within-`sub_category` z-score scaled `price_inr` (`(price_inr - mean) / std` per `sub_category` from `encoder`) (1)
      8. Cyclical `launch_month` (2): `[sin(2*pi*launch_month/12), cos(2*pi*launch_month/12)]`
      9. `marketing_spend_flag` (1, `0.0` or `1.0`)
+   - **Final-mode neighbour weights**: `1 / (distance + 0.25)`, normalised to sum to 1.
+   - In final mode, `find_neighbours`, `confidence_threshold` and `analogue_blends` require `pool_sku_ids` (one `sku_id` per pool row); ties on distance are broken by `sku_id` ascending. Baseline mode does not need it.
 3. **Launch month in `"final"` mode**: Encoded as `sin(2*pi*month/12)` and `cos(2*pi*month/12)`.
 4. **Price in `"final"` mode**: `price_inr` scaled within `sub_category`, plus a `price_band` match (one-hot block).
 5. **Unseen colour or material**: Produces no match on that attribute (all-zero one-hot slice for that attribute) and lowers the SKU's confidence score. Blank `material` becomes `"unknown"` (which has its own slot in `encoder`'s material list).
