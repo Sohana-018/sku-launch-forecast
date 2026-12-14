@@ -43,14 +43,17 @@ History has **48** distinct raw `colour` values; `new_skus.csv` has **34** (all 
 - `'Multi-colour'` (1) → `'Multicolour'`
 - `'Light Blue Wash'` (4) → `'Light Wash Blue'`
 
-**Unsure / abbreviated / spelling pairs — TO AGREE ON MONDAY:**
-- `'Silver'` (5, all `ethnic_footwear`, `sku_name` ends `- Silver`) vs `'Steel Silver'` (45, `cookware`/`dinnerware`, `sku_name` ends `- Steel Silver`) — **TO AGREE ON MONDAY** (evidence suggests keeping separate)
-- `'Baby Pink'` (1, `sku_name` ends `- Pastel Pink`) → `'Pastel Pink'` — **TO AGREE ON MONDAY**
-- `'Charcoal'` (3, `sku_name` ends `- Charcoal Grey`) → `'Charcoal Grey'` — **TO AGREE ON MONDAY**
-- `'Mustard'` (1, `sku_name` ends `- Mustard Yellow`) → `'Mustard Yellow'` — **TO AGREE ON MONDAY**
-- `'Navy'` (1, `sku_name` ends `- Navy Blue`) → `'Navy Blue'` — **TO AGREE ON MONDAY**
-- `'Multi'` (2, `sku_name` ends `- Multicolour`) → `'Multicolour'` — **TO AGREE ON MONDAY**
-- `'Gray'` (5, `sku_name` ends `- Grey`) → `'Grey'` — **TO AGREE ON MONDAY**
+**Confirmed abbreviated / spelling variants (adopted mapping):**
+- `'Baby Pink'` (1, `sku_name` ends `- Pastel Pink`) → `'Pastel Pink'`
+- `'Charcoal'` (3, `sku_name` ends `- Charcoal Grey`) → `'Charcoal Grey'`
+- `'Mustard'` (1, `sku_name` ends `- Mustard Yellow`) → `'Mustard Yellow'`
+- `'Navy'` (1, `sku_name` ends `- Navy Blue`) → `'Navy Blue'`
+- `'Multi'` (2, `sku_name` ends `- Multicolour`) → `'Multicolour'`
+- `'Gray'` (5, `sku_name` ends `- Grey`) → `'Grey'`
+
+**Kept separate / unmapped history-only colours:**
+- `'Silver'` (5, all `ethnic_footwear`, `sku_name` ends `- Silver`) and `'Steel Silver'` (45, `cookware`/`dinnerware`, `sku_name` ends `- Steel Silver`) stay separate.
+- History-only colours (`'Silver'` (5), `'Cream'` (9), `'Orange'` (4), `'Rust'` (4)) are real colours and are not mapped.
 
 ### Material Cleaning
 - Keep blank `material` (**18** rows in `sku_attributes_history.csv`, **0** in `new_skus.csv`) as its own category `"unknown"` — do **not** drop those SKUs.
@@ -105,13 +108,24 @@ Truth is aggregated to national by `groupby(["sku_id", "week_number"])["actual_u
 
 ---
 
-## 7. Open Questions for Monday 10:00
+## 7. Decisions (agreed by all four, Mon 14 Dec)
 
-- **Proposed signature (**UNVERIFIED** — team API not yet agreed):**
-  `features(sku, encoder, mode)`
-  - Need to agree on exact input types (`sku`: dict / `pd.Series` vs `DataFrame` row; `encoder`: fitted preprocessor/encoder state; `mode`: e.g. `"similarity"` / `"tabular"` / `"train"` / `"infer"` — **UNVERIFIED**) and return type/shape (e.g. 1D `np.ndarray` vs feature `dict` — **UNVERIFIED**).
-- **Verified attributes available in `sku_attributes_history.csv` / `new_skus.csv` for `features(...)`:**
-  - `category`, `sub_category`, `colour` (canonicalised), `material` (with `"unknown"` for blanks), `price_inr`, `price_band`, `brand_tier`, `launch_month`, `marketing_spend_flag`, `launch_date` (to join `holiday_calendar.csv` features for weeks 1–8), `sku_name` (optional text/brand/fit extraction — **UNVERIFIED** whether used).
-  - Do **not** include `discontinued_date` (absent from `new_skus.csv`) or `sku_id` (random ID with no meaning).
-- **Colour decisions needed on Monday:** confirm each **TO AGREE ON MONDAY** mapping in Section 3 (especially `Silver` vs `Steel Silver`).
-- **Unseen value handling (**UNVERIFIED**):** agree how similarity/encoding maps the 4 unseen colours (`Lilac`, `Neon Green`, `Teal`, `Terracotta`) and 5 unseen materials (`Bamboo Blend`, `Recycled Nylon`, `Recycled PET Knit`, `Tencel Lyocell`, `Velvet`) — e.g. fallback/OOV bucket, text/material embeddings, or hierarchical fallback to `sub_category` + `price_band`.
+1. **Colours**: Adopt the Section 3 mapping for the six confirmed pairs (`Baby Pink` → `Pastel Pink`, `Charcoal` → `Charcoal Grey`, `Mustard` → `Mustard Yellow`, `Navy` → `Navy Blue`, `Multi` → `Multicolour`, `Gray` → `Grey`). `Silver` and `Steel Silver` stay separate. History-only colours (`Silver`, `Cream`, `Orange`, `Rust`) are real colours and are not mapped.
+2. **`features(sku, encoder, mode)`**:
+   - **Inputs**: `sku` is a `pandas.Series` with the 12 attribute columns (`sku_id`, `sku_name`, `category`, `sub_category`, `colour`, `material`, `price_inr`, `price_band`, `brand_tier`, `launch_date`, `launch_month`, `marketing_spend_flag`); `encoder` holds the fitted settings (ordered category lists from training history and price scaling statistics); `mode` is `"baseline"` or `"final"`.
+   - **Output**: 1D `numpy` `float` vector (`dtype=float`).
+   - **Baseline layout**: to be filled in from the existing code during the `similarity.py` refactor. It must reproduce the old features and neighbours exactly.
+   - **Vector layout — `"final"` mode**:
+     1. One-hot `category` (4)
+     2. One-hot `sub_category` (12)
+     3. One-hot `price_band` (3, enables direct `price_band` match)
+     4. One-hot `brand_tier` (3)
+     5. One-hot `colour` (fitted history canonical list; all zeros if unseen)
+     6. One-hot `material` (fitted history list including `"unknown"`; all zeros if unseen)
+     7. Within-`sub_category` scaled `price_inr` (1, scaled using the `sub_category` mean/std or min/max from `encoder`)
+     8. Cyclical `launch_month` (2): `[sin(2*pi*launch_month/12), cos(2*pi*launch_month/12)]`
+     9. `marketing_spend_flag` (1, `0.0` or `1.0`)
+3. **Launch month in `"final"` mode**: Encoded as `sin(2*pi*month/12)` and `cos(2*pi*month/12)`.
+4. **Price in `"final"` mode**: `price_inr` scaled within `sub_category`, plus a `price_band` match (one-hot block).
+5. **Unseen colour or material**: Produces no match on that attribute (all-zero one-hot slice for that attribute) and lowers the SKU's confidence score. Blank `material` becomes `"unknown"` (which has its own slot in `encoder`'s material list).
+6. **Gates**: Each person posts `"merged, seven numbers print"` in the team chat.
