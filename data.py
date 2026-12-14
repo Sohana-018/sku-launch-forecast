@@ -1,4 +1,4 @@
-"""Build the SKU launch training tables and load new SKUs from CSVs."""
+"""Build the SKU launch training tables, train/test split, and load new SKUs from CSVs."""
 
 from __future__ import annotations
 
@@ -7,7 +7,9 @@ from pathlib import Path
 
 import pandas as pd
 
-DATA_DIR = Path(os.environ.get("R4_DATA", Path(__file__).resolve().parent / "data"))
+REPO_DATA_DIR = Path(__file__).resolve().parent / "data"
+DATA_DIR = Path(os.environ.get("R4_DATA", REPO_DATA_DIR))
+TRAIN_OUTPUT_PATH = REPO_DATA_DIR / "train_clean.csv"
 
 ATTR_COLS = [
     "sku_id",
@@ -31,7 +33,9 @@ CALENDAR_COLS = [
     "wedding_season_flag",
     "imd_season",
 ]
+TRAIN_COLS = [*CURVE_COLS, *ATTR_COLS[1:], *CALENDAR_COLS]
 MIN_LAUNCH_DATE = pd.Timestamp("2023-07-03")
+SPLIT_DATE = pd.Timestamp("2025-07-07")
 
 
 def _clean_attributes(df: pd.DataFrame) -> tuple[pd.DataFrame, int, int]:
@@ -71,13 +75,12 @@ def _attach_calendar(
     return joined[["sku_id", "week_number", *CALENDAR_COLS]], missing
 
 
-def build_training_table(
+def _prepare_history(
     attrs_path: str | Path = DATA_DIR / "sku_attributes_history.csv",
     sales_path: str | Path = DATA_DIR / "weekly_sales_history.csv",
     calendar_path: str | Path = DATA_DIR / "holiday_calendar.csv",
-    verbose: bool = True,
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Load, filter, aggregate, attach holiday calendar, and clean SKU curves and attributes."""
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, dict[str, int]]:
+    """Load, filter, aggregate, attach holiday calendar, and clean past SKU history."""
     attrs = pd.read_csv(attrs_path)
     weekly = pd.read_csv(sales_path)
     calendar = load_holiday_calendar(calendar_path)
@@ -85,14 +88,14 @@ def build_training_table(
     attrs["launch_date"] = pd.to_datetime(attrs["launch_date"])
     weekly["week_start"] = pd.to_datetime(weekly["week_start"])
 
-    # 1. Keep only past SKUs launched on or after 2023-07-03.
+    # Keep only past SKUs launched on or after 2023-07-03.
     attrs = attrs[attrs["launch_date"] >= MIN_LAUNCH_DATE].copy()
 
-    # 2. Join weekly sales to launch_date and compute launch week_number (1-indexed).
+    # Join weekly sales to launch_date and compute launch week_number (1-indexed).
     merged = weekly.merge(attrs[["sku_id", "launch_date"]], on="sku_id", how="inner")
     merged["week_number"] = (merged["week_start"] - merged["launch_date"]).dt.days // 7 + 1
 
-    # 3. Keep weeks 1 to 8 only, and sum units_sold across all clusters.
+    # Keep weeks 1 to 8 only, and sum units_sold across all clusters.
     merged = merged[merged["week_number"].between(1, 8)]
     curves = (
         merged.groupby(["sku_id", "week_number"], as_index=False)["units_sold"]
@@ -100,7 +103,7 @@ def build_training_table(
         .rename(columns={"units_sold": "national_units"})
     )
 
-    # 4. Keep only SKUs that have all 8 weeks present.
+    # Keep only SKUs that have all 8 weeks present.
     week_counts = curves.groupby("sku_id")["week_number"].nunique()
     valid_skus = week_counts[week_counts == 8].index
     curves = (
@@ -119,20 +122,80 @@ def build_training_table(
     curves = curves.merge(hist_cal, on=["sku_id", "week_number"], how="left")
     curves = curves[[*CURVE_COLS, *CALENDAR_COLS]].copy()
 
-    # 5. Clean attributes: strip and title-case colour, replace blank material with "unknown".
+    # Clean attributes: strip and title-case colour, replace blank material with "unknown".
+    launch_dates = attrs[["sku_id", "launch_date"]].copy()
     attrs, colours_before, colours_after = _clean_attributes(attrs)
-
-    # 6. Return curves and attrs with the requested columns.
     attrs = attrs[ATTR_COLS].copy()
+
+    stats = {
+        "colours_before": colours_before,
+        "colours_after": colours_after,
+        "hist_missing": hist_missing,
+    }
+    return curves, attrs, launch_dates, stats
+
+
+def build_training_table(
+    attrs_path: str | Path = DATA_DIR / "sku_attributes_history.csv",
+    sales_path: str | Path = DATA_DIR / "weekly_sales_history.csv",
+    calendar_path: str | Path = DATA_DIR / "holiday_calendar.csv",
+    verbose: bool = True,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Return cleaned (curves, attrs) for all eligible past SKUs."""
+    curves, attrs, _, stats = _prepare_history(attrs_path, sales_path, calendar_path)
 
     if verbose:
         print(f"{attrs['sku_id'].nunique():,} SKUs")
         print(f"{len(curves):,} rows")
         print(f"{int(curves['national_units'].sum()):,} total units")
-        print(f"colour values {colours_before} before cleaning, {colours_after} after")
-        print(f"history SKU-weeks with no calendar row: {hist_missing:,}")
+        print(f"colour values {stats['colours_before']} before cleaning, {stats['colours_after']} after")
+        print(f"history SKU-weeks with no calendar row: {stats['hist_missing']:,}")
 
     return curves, attrs
+
+
+def build_train_test_split(
+    attrs_path: str | Path = DATA_DIR / "sku_attributes_history.csv",
+    sales_path: str | Path = DATA_DIR / "weekly_sales_history.csv",
+    calendar_path: str | Path = DATA_DIR / "holiday_calendar.csv",
+    dev_truth_path: str | Path = DATA_DIR / "dev_truth.csv",
+    output_path: str | Path = TRAIN_OUTPUT_PATH,
+    verbose: bool = True,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Split past SKUs into pre-2025-07-07 training and dev_truth test frames, and save training CSV."""
+    curves, attrs, launch_dates, _ = _prepare_history(attrs_path, sales_path, calendar_path)
+    full_frame = curves.merge(attrs, on="sku_id", how="inner")[TRAIN_COLS]
+
+    dev_truth = pd.read_csv(dev_truth_path)
+    test_ids = set(dev_truth["sku_id"])
+    train_ids = set(
+        launch_dates.loc[
+            (launch_dates["launch_date"] < SPLIT_DATE)
+            & (~launch_dates["sku_id"].isin(test_ids)),
+            "sku_id",
+        ]
+    )
+
+    train_df = (
+        full_frame[full_frame["sku_id"].isin(train_ids)]
+        .sort_values(["sku_id", "week_number"])
+        .reset_index(drop=True)
+    )
+    test_df = (
+        full_frame[full_frame["sku_id"].isin(test_ids)]
+        .sort_values(["sku_id", "week_number"])
+        .reset_index(drop=True)
+    )
+
+    out_path = Path(output_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    train_df.to_csv(out_path, index=False)
+
+    if verbose:
+        print(f"{train_df['sku_id'].nunique():,} training SKUs with {len(train_df):,} rows")
+        print(f"{test_df['sku_id'].nunique():,} test SKUs with {len(test_df):,} rows")
+
+    return train_df, test_df
 
 
 def load_new_skus(
@@ -177,6 +240,7 @@ def summarize_new_skus(new_skus: pd.DataFrame, attrs: pd.DataFrame) -> None:
 
 if __name__ == "__main__":
     _, hist_attrs = build_training_table()
+    build_train_test_split()
     new_attrs = load_new_skus()
     summarize_new_skus(new_attrs, hist_attrs)
     build_new_sku_weeks()
