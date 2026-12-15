@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from config import HORIZON, MODE, TRAIN_CUTOFF
+from config import DAYS_PER_WEEK, HORIZON, MIN_LAUNCH_DATE, MODE, TRAIN_CUTOFF
 
 REPO_DATA_DIR = Path(__file__).resolve().parent / "data"
 DATA_DIR = Path(os.environ.get("R4_DATA", REPO_DATA_DIR))
@@ -36,7 +36,7 @@ CALENDAR_COLS = [
     "imd_season",
 ]
 TRAIN_COLS = [*CURVE_COLS, *ATTR_COLS[1:], *CALENDAR_COLS]
-MIN_LAUNCH_DATE = pd.Timestamp("2023-07-03")
+MIN_LAUNCH_TS = pd.Timestamp(MIN_LAUNCH_DATE)
 SPLIT_DATE = pd.Timestamp(TRAIN_CUTOFF)
 
 
@@ -69,7 +69,7 @@ def _attach_calendar(
     weeks_df = pd.DataFrame({"week_number": range(1, HORIZON + 1)})
     grid = base.merge(weeks_df, how="cross")
     grid["week_start"] = grid["launch_date"] + pd.to_timedelta(
-        7 * (grid["week_number"] - 1), unit="D"
+        DAYS_PER_WEEK * (grid["week_number"] - 1), unit="D"
     )
     cal_tagged = calendar.assign(_cal_found=True)
     joined = grid.merge(cal_tagged, on="week_start", how="left")
@@ -90,12 +90,12 @@ def _prepare_history(
     attrs["launch_date"] = pd.to_datetime(attrs["launch_date"])
     weekly["week_start"] = pd.to_datetime(weekly["week_start"])
 
-    # Keep only past SKUs launched on or after 2023-07-03.
-    attrs = attrs[attrs["launch_date"] >= MIN_LAUNCH_DATE].copy()
+    # Keep only past SKUs launched on or after MIN_LAUNCH_DATE.
+    attrs = attrs[attrs["launch_date"] >= MIN_LAUNCH_TS].copy()
 
     # Join weekly sales to launch_date and compute launch week_number (1-indexed).
     merged = weekly.merge(attrs[["sku_id", "launch_date"]], on="sku_id", how="inner")
-    merged["week_number"] = (merged["week_start"] - merged["launch_date"]).dt.days // 7 + 1
+    merged["week_number"] = (merged["week_start"] - merged["launch_date"]).dt.days // DAYS_PER_WEEK + 1
 
     # Keep weeks 1 to HORIZON only, and sum units_sold across all clusters.
     merged = merged[merged["week_number"].between(1, HORIZON)]

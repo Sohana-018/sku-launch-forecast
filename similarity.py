@@ -7,8 +7,25 @@ from collections.abc import Mapping
 import numpy as np
 import pandas as pd
 
-PRICE_NUM = {"low": 0, "mid": 1, "high": 2}
-BRAND_NUM = {"value": 0, "mid": 1, "premium": 2}
+from config import (
+    BASELINE_BRAND_WEIGHT,
+    BASELINE_CATEGORY_WEIGHT,
+    BASELINE_EPS,
+    BASELINE_MARKETING_WEIGHT,
+    BASELINE_PRICE_WEIGHT,
+    BASELINE_SEASON_WEIGHT,
+    BRAND_NUM,
+    CONF_PERCENTILE,
+    FINAL_EPS,
+    FINAL_WEIGHTS,
+    K_NEIGHBOURS,
+    LOW_CONF_BLEND_WEIGHT,
+    MONTHS_PER_YEAR,
+    PRICE_NUM,
+    SEASON_AMP,
+    SEASON_PEAK_MONTH,
+)
+
 VALID_MODES = ("baseline", "final")
 
 # Single colour canonicalisation map in the repo (CONTRACTS.md section 3)
@@ -26,19 +43,6 @@ COLOUR_MAP = {
     "charcoal": "Charcoal Grey",
     "mustard": "Mustard Yellow",
     "gray": "Grey",
-}
-
-# Attribute weights for final-mode similarity vectors
-FINAL_WEIGHTS = {
-    "category": 2.0,
-    "sub_category": 3.0,
-    "price_band": 1.5,
-    "brand_tier": 1.0,
-    "colour": 0.75,
-    "material": 0.75,
-    "price_inr": 1.0,
-    "launch_month": 1.0,
-    "marketing_spend_flag": 1.0,
 }
 
 
@@ -116,7 +120,7 @@ def has_unseen_attributes(sku, encoder: dict) -> bool:
 
 def season(month: int | float) -> float:
     """Return baseline cosine seasonality peaking in October and lowest in April."""
-    return 1 + 0.25 * np.cos(2 * np.pi * (month - 10) / 12)
+    return 1.0 + SEASON_AMP * np.cos(2.0 * np.pi * (month - SEASON_PEAK_MONTH) / MONTHS_PER_YEAR)
 
 
 def features(sku, encoder=None, mode: str = "baseline") -> np.ndarray:
@@ -130,13 +134,13 @@ def features(sku, encoder=None, mode: str = "baseline") -> np.ndarray:
         launch_month = _get_field(sku, "launch_month")
         marketing = _get_field(sku, "marketing")
         return np.array([
-            2.0 * (category == "top"),
-            2.0 * (category == "dress"),
-            2.0 * (category == "jeans"),
-            1.5 * PRICE_NUM[price_band],
-            1.0 * BRAND_NUM[brand_tier],
-            1.0 * season(launch_month),
-            1.0 * marketing,
+            BASELINE_CATEGORY_WEIGHT * (category == "top"),
+            BASELINE_CATEGORY_WEIGHT * (category == "dress"),
+            BASELINE_CATEGORY_WEIGHT * (category == "jeans"),
+            BASELINE_PRICE_WEIGHT * PRICE_NUM[price_band],
+            BASELINE_BRAND_WEIGHT * BRAND_NUM[brand_tier],
+            BASELINE_SEASON_WEIGHT * season(launch_month),
+            BASELINE_MARKETING_WEIGHT * marketing,
         ])
 
     if encoder is None:
@@ -157,7 +161,7 @@ def features(sku, encoder=None, mode: str = "baseline") -> np.ndarray:
         scaled_price = (price_inr - stats["mean"]) / stats["std"]
     else:
         scaled_price = 0.0
-    angle = 2.0 * np.pi * launch_month / 12.0
+    angle = 2.0 * np.pi * launch_month / MONTHS_PER_YEAR
 
     vec = [
         *_one_hot(category, encoder["category"], FINAL_WEIGHTS["category"]),
@@ -177,7 +181,7 @@ def features(sku, encoder=None, mode: str = "baseline") -> np.ndarray:
 def find_neighbours(
     target_features: np.ndarray,
     pool_features: np.ndarray,
-    k: int = 5,
+    k: int = K_NEIGHBOURS,
     exclude_index: int | None = None,
     mode: str = "baseline",
     pool_sku_ids=None,
@@ -226,9 +230,9 @@ def neighbour_weights(
     """Compute normalised inverse-distance weights for neighbour curves."""
     _check_mode(mode)
     if mode == "final":
-        eff_eps = 0.25
+        eff_eps = FINAL_EPS
     else:
-        eff_eps = 1e-9 if eps is None else eps
+        eff_eps = BASELINE_EPS if eps is None else eps
     d = np.asarray(distances, dtype=float)
     w = 1.0 / (d + eff_eps)
     return w / w.sum()
@@ -251,7 +255,7 @@ def blend(
     if is_low_conf:
         if cat_avg is None:
             raise ValueError("cat_avg is required when is_low_conf is True")
-        curve = 0.5 * curve + 0.5 * np.asarray(cat_avg, dtype=float)
+        curve = LOW_CONF_BLEND_WEIGHT * curve + (1.0 - LOW_CONF_BLEND_WEIGHT) * np.asarray(cat_avg, dtype=float)
     if return_weights:
         return curve, w
     return curve
@@ -259,8 +263,8 @@ def blend(
 
 def confidence_threshold(
     pool_features: np.ndarray,
-    k: int = 5,
-    percentile: float = 75,
+    k: int = K_NEIGHBOURS,
+    percentile: float = CONF_PERCENTILE,
     mode: str = "baseline",
     pool_sku_ids=None,
 ) -> float:
@@ -299,8 +303,8 @@ def analogue_blends(
     pool_features: np.ndarray,
     pool_sales: np.ndarray,
     target_features: np.ndarray | None = None,
-    k: int = 5,
-    eps: float = 0.25,
+    k: int = K_NEIGHBOURS,
+    eps: float = FINAL_EPS,
     mode: str = "baseline",
     pool_sku_ids=None,
 ) -> np.ndarray:
