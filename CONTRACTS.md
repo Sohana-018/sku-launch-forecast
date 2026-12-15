@@ -138,3 +138,13 @@ Truth is aggregated to national by `groupby(["sku_id", "week_number"])["actual_u
 4. **Price in `"final"` mode**: `price_inr` scaled within `sub_category`, plus a `price_band` match (one-hot block).
 5. **Unseen colour or material**: Produces no match on that attribute (all-zero one-hot slice for that attribute) and lowers the SKU's confidence score. Blank `material` becomes `"unknown"` (which has its own slot in `encoder`'s material list).
 6. **Gates**: Each person posts `"merged, seven numbers print"` in the team chat.
+
+---
+
+## 8. `decision.py` and `explain.py`
+
+- **`decision.py`** (`CRITICAL_RATIO = CU / (CU + CO)`):
+  - `buy_from_band(low, high, ratio=CRITICAL_RATIO) -> np.ndarray`: takes 1D arrays `low` (P10) and `high` (P90) and returns rounded integer weekly buy quantities (`round(low + ratio * (high - low))`).
+  - `total_buy(low, high, ratio=CRITICAL_RATIO) -> int`: takes plain numpy arrays `low` and `high` of any length and returns the summed integer total buy across the horizon.
+- **`explain.py`** (`PLAIN_NAMES`, `plain_names(series)`):
+  - `drivers(p50_model, X_new, columns, top_n=TOP_N_DRIVERS) -> pd.Series`: computes mean SHAP values for `p50_model` over `X_new` via `shap.TreeExplainer`, sorted by absolute value descending and truncated to `top_n`.
