@@ -80,3 +80,4 @@ Run all cells top to bottom. Everything runs on the included sample data; no dow
 `data/sample_sales.csv` is **synthetic sample data we generated to demonstrate the method**.
 It is not the organizers' dataset. On real data the same code applies: replace the CSV and
 the `new_sku` attributes in the notebook.
+The pack's CSVs go in `data/`, and `data/` is gitignored.
