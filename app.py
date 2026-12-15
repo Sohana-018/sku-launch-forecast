@@ -6,7 +6,6 @@ Data is synthetic (data/sample_sales.csv), not the organizers' dataset.
 """
 import numpy as np
 import pandas as pd
-import shap
 import streamlit as st
 from sklearn.ensemble import GradientBoostingRegressor
 
@@ -34,25 +33,13 @@ from config import (
     SEASON_AMP,
     SEASON_PEAK_MONTH,
     TARGET_COVERAGE,
-    TOP_N_DRIVERS,
 )
+from decision import CRITICAL_RATIO, buy_from_band, total_buy
+from explain import PLAIN_NAMES, drivers
 
 WEEKS = [f"week_{i}" for i in range(1, HORIZON + 1)]
-STOCKOUT_COST = CU   # margin lost per unit not stocked (Rs.)
-MARKDOWN_COST = CO   # loss per unsold unit cleared at markdown (Rs.)
 COLS = ["cat_top", "cat_dress", "cat_jeans", "price_band",
         "brand_tier", "season", "marketing", "week", "analogue_blend"]
-PLAIN_NAMES = {
-    "analogue_blend": "analogue blend (5 most similar past launches)",
-    "brand_tier": "brand tier",
-    "price_band": "price band",
-    "season": "launch month seasonality",
-    "marketing": "marketing campaign flag",
-    "week": "week after launch",
-    "cat_top": "category is top",
-    "cat_dress": "category is dress",
-    "cat_jeans": "category is jeans",
-}
 
 
 def season(month):
@@ -148,18 +135,17 @@ def forecast_new_sku(new_sku):
         high = mid + LOW_CONF_BAND_FACTOR * (high - mid)
 
     # Step 4: newsvendor buy quantity
-    ratio = STOCKOUT_COST / (STOCKOUT_COST + MARKDOWN_COST)
-    buy = np.round(low + ratio * (high - low)).astype(int)
+    ratio = CRITICAL_RATIO
+    buy = buy_from_band(low, high, ratio)
 
     # SHAP: what pushed this product's P50 prediction up or down (average over 8 weeks)
-    shap_vals = shap.TreeExplainer(models[QUANTILES[1]]).shap_values(X_new)
-    drivers = pd.Series(shap_vals.mean(axis=0), index=COLS)
-    drivers = drivers.reindex(drivers.abs().sort_values(ascending=False).index).head(TOP_N_DRIVERS)
+    top_drivers = drivers(models[QUANTILES[1]], X_new, COLS)
 
     forecast = pd.DataFrame({"week": range(1, HORIZON + 1), "low (P10)": np.round(low),
                              "forecast (P50)": np.round(mid), "high (P90)": np.round(high),
                              "buy qty": buy}).set_index("week")
-    return nearest, forecast, ratio, drivers, confidence, reason, mean_dist, conf_threshold
+    forecast.attrs["total_buy"] = total_buy(low, high, ratio)
+    return nearest, forecast, ratio, top_drivers, confidence, reason, mean_dist, conf_threshold
 
 
 def main():
@@ -177,7 +163,7 @@ def main():
         "marketing": int(st.sidebar.checkbox("Marketing campaign", value=True)),
     }
 
-    nearest, fc, ratio, drivers, confidence, reason, mean_dist, thresh = forecast_new_sku(new_sku)
+    nearest, fc, ratio, top_drivers, confidence, reason, mean_dist, thresh = forecast_new_sku(new_sku)
 
     if confidence == "Low":
         st.warning(
@@ -203,16 +189,16 @@ def main():
                f"real weekly sales landing inside it (target was {int(TARGET_COVERAGE * 100)}%).")
 
     st.subheader("3. Buy quantity")
-    st.write(f"Margin lost per stock-out unit Rs.{STOCKOUT_COST}, markdown loss per unsold unit "
-             f"Rs.{MARKDOWN_COST}, so critical ratio = {ratio:.2f}. "
+    st.write(f"Margin lost per stock-out unit Rs.{CU}, markdown loss per unsold unit "
+             f"Rs.{CO}, so critical ratio = {ratio:.2f}. "
              f"Buy = low + {ratio:.2f} x (high - low), each week.")
-    st.metric("Total buy for 8 weeks", f"{int(fc['buy qty'].sum()):,} units")
+    st.metric("Total buy for 8 weeks", f"{fc.attrs['total_buy']:,} units")
     st.dataframe(fc)
 
     st.subheader("4. Top demand drivers (SHAP, P50 model)")
     st.write("Positive = pushes this product's weekly demand up, negative = pushes it down "
              "(units per week, averaged over weeks 1-8).")
-    named = drivers.rename(index=PLAIN_NAMES)
+    named = top_drivers.rename(index=PLAIN_NAMES)
     st.bar_chart(named)
 
 
