@@ -47,6 +47,14 @@ FINAL_WEIGHTS = {
     "marketing_spend_flag": 0.3,
 }
 
+# Uncertainty score weights (composite 0-100 score; unrelated to FINAL_WEIGHTS)
+UNCERTAINTY_WEIGHTS = {
+    "distance": 0.25,
+    "disagreement": 0.25,
+    "range_width": 0.30,
+    "unseen": 0.20,
+}
+
 GBDT_PARAMS = {
     "n_estimators": 120,
     "max_depth": 2,

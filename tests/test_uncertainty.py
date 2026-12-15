@@ -5,12 +5,12 @@ import sys
 
 import numpy as np
 import pandas as pd
-import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import config  # noqa: E402
 import uncertainty  # noqa: E402
 
 CLUSTERS = ["CL-1", "CL-2", "CL-3", "CL-4", "CL-5", "CL-6"]
@@ -96,7 +96,11 @@ def test_unseen_colour_material_and_both():
         "N-BOTH": (10.0, 20.0, 30.0),
     })
 
-    out = uncertainty.unsure_score(new_df, hist, sales, predictions_df=preds).set_index("sku_id")
+    out, is_partial = uncertainty.unsure_score(new_df, hist, sales, predictions_df=preds)
+    assert is_partial is False
+    assert not out["is_partial"].any()
+
+    out = out.set_index("sku_id")
     assert out.loc["N-SEEN", "unseen"] == 0.0
     assert out.loc["N-COL", "unseen"] == 0.5
     assert bool(out.loc["N-COL", "unseen_colour"]) is True
@@ -115,7 +119,8 @@ def test_identical_neighbours_gives_zero_disagreement():
     new_df = pd.DataFrame([_make_new_sku("N-IDENT")])
     preds = _make_predictions({"N-IDENT": (10.0, 20.0, 30.0)})
 
-    out = uncertainty.unsure_score(new_df, hist, sales, predictions_df=preds)
+    out, is_partial = uncertainty.unsure_score(new_df, hist, sales, predictions_df=preds)
+    assert is_partial is False
     assert out.loc[0, "raw_disagreement"] == 0.0
     assert out.loc[0, "disagreement"] == 0.0
     assert np.isfinite(out.loc[0, "unsure_score"])
@@ -134,7 +139,9 @@ def test_zero_p50_and_zero_sales_no_nan_or_inf():
         "N-NORM": (10.0, 20.0, 20.0),
     })
 
-    out = uncertainty.unsure_score(new_df, hist, sales_zero, predictions_df=preds).set_index("sku_id")
+    out, is_partial = uncertainty.unsure_score(new_df, hist, sales_zero, predictions_df=preds)
+    assert is_partial is False
+    out = out.set_index("sku_id")
     numeric_cols = ["distance", "disagreement", "range_width", "unseen", "unsure_score"]
     assert np.isfinite(out[numeric_cols].to_numpy()).all()
     assert out.loc["N-ZERO-P50", "disagreement"] == 0.0
@@ -142,23 +149,21 @@ def test_zero_p50_and_zero_sales_no_nan_or_inf():
     assert out.loc["N-NORM", "range_width"] == 0.0
 
 
-def test_missing_predictions_file_reweights_and_prints(tmp_path, capsys):
+def test_missing_predictions_returns_partial_without_renormalising():
     hist, sales = _make_history_and_sales(identical_sales=True)
     new_df = pd.DataFrame([_make_new_sku("N-BOTH", colour="Lilac", material="Velvet")])
-    missing_path = tmp_path / "does_not_exist.csv"
 
-    out = uncertainty.unsure_score(
-        new_df, hist, sales, predictions_path=missing_path
-    )
-    captured = capsys.readouterr().out
-    assert "range width not included" in captured
+    out, is_partial = uncertainty.unsure_score(new_df, hist, sales, predictions_df=None)
+    assert is_partial is True
+    assert bool(out["is_partial"].all()) is True
 
     row = out.iloc[0]
-    w_sum = uncertainty.WEIGHTS["distance"] + uncertainty.WEIGHTS["disagreement"] + uncertainty.WEIGHTS["unseen"]
+    assert row["range_width"] == 0.0
+    # Unrenormalised weights: range_width contributes 0 without dividing remaining weights by 0.70
     expected_score = 100.0 * (
-        (uncertainty.WEIGHTS["distance"] / w_sum) * row["distance"]
-        + (uncertainty.WEIGHTS["disagreement"] / w_sum) * row["disagreement"]
-        + (uncertainty.WEIGHTS["unseen"] / w_sum) * row["unseen"]
+        config.UNCERTAINTY_WEIGHTS["distance"] * row["distance"]
+        + config.UNCERTAINTY_WEIGHTS["disagreement"] * row["disagreement"]
+        + config.UNCERTAINTY_WEIGHTS["unseen"] * row["unseen"]
     )
     assert np.isclose(row["unsure_score"], expected_score, rtol=0.0, atol=1e-12)
-    assert 0.0 <= row["unsure_score"] <= 100.0
+    assert 0.0 <= row["unsure_score"] <= 70.0
