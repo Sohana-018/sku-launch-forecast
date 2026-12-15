@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from config import K_NEIGHBOURS, PREVIEW_NEW_SKUS
 from similarity import features, find_neighbours, fit_encoder
 
 ROOT = Path(__file__).resolve().parent
@@ -27,12 +28,12 @@ def main() -> None:
         dtype=float,
     )
 
-    for _, sku in new_skus.head(3).iterrows():
+    for _, sku in new_skus.head(PREVIEW_NEW_SKUS).iterrows():
         target_features = features(sku, encoder, "final")
         idx, dists = find_neighbours(
             target_features,
             pool_features,
-            k=5,
+            k=K_NEIGHBOURS,
             mode="final",
             pool_sku_ids=history["sku_id"],
         )
