@@ -1,209 +1,421 @@
-"""Interactive demo for the new-SKU launch forecast.
 
-Run:  streamlit run app.py
-Same logic as forecast.ipynb, wrapped in a small web page.
-Data is synthetic (data/sample_sales.csv), not the organizers' dataset.
-"""
+import streamlit as st
+import pandas as pd
+import numpy as np
+import sys
 from pathlib import Path
 
-import numpy as np
-import pandas as pd
-import streamlit as st
-from sklearn.ensemble import GradientBoostingRegressor
+# --------------------------------------------------
+# PROJECT PATHS
+# --------------------------------------------------
 
-from config import (
-    BASELINE_BRAND_WEIGHT,
-    BASELINE_CATEGORY_WEIGHT,
-    BASELINE_EPS,
-    BASELINE_MARKETING_WEIGHT,
-    BASELINE_PRICE_WEIGHT,
-    BASELINE_SEASON_WEIGHT,
-    BRAND_NUM,
-    CO,
-    CONF_PERCENTILE,
-    CU,
-    DEFAULT_SELECT_INDEX,
-    FINAL_EPS,
-    GBDT_PARAMS,
-    HORIZON,
-    K_NEIGHBOURS,
-    LOW_CONF_BAND_FACTOR,
-    LOW_CONF_BLEND_WEIGHT,
-    MONTHS_PER_YEAR,
-    PRICE_NUM,
-    QUANTILES,
-    SEASON_AMP,
-    SEASON_PEAK_MONTH,
-    TARGET_COVERAGE,
+CODE_DIR = Path(__file__).resolve().parent
+ROOT_DIR = CODE_DIR.parent
+
+sys.path.insert(0, str(CODE_DIR))
+
+# --------------------------------------------------
+# PROJECT MODULES
+# --------------------------------------------------
+
+import data
+import predict
+import decision
+import explain
+import uncertainty
+
+# --------------------------------------------------
+# PAGE CONFIGURATION
+# --------------------------------------------------
+
+st.set_page_config(
+    page_title="SKU Launch Forecast",
+    page_icon="📊",
+    layout="wide"
 )
-from decision import CRITICAL_RATIO, buy_from_band, total_buy
-from explain import PLAIN_NAMES, drivers
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-WEEKS = [f"week_{i}" for i in range(1, HORIZON + 1)]
-COLS = ["cat_top", "cat_dress", "cat_jeans", "price_band",
-        "brand_tier", "season", "marketing", "week", "analogue_blend"]
+# --------------------------------------------------
+# APP HEADER
+# --------------------------------------------------
 
+st.title("📊 New SKU Launch Demand Forecast")
 
-def season(month):
-    return 1 + SEASON_AMP * np.cos(2 * np.pi * (month - SEASON_PEAK_MONTH) / MONTHS_PER_YEAR)
+st.caption(
+    "Demand forecasting and inventory decision support"
+)
 
+st.info(
+    "Welcome! The forecasting dashboard is being configured."
+)
 
-def features(category, price_band, brand_tier, launch_month, marketing):
-    return np.array([
-        BASELINE_CATEGORY_WEIGHT * (category == "top"),
-        BASELINE_CATEGORY_WEIGHT * (category == "dress"),
-        BASELINE_CATEGORY_WEIGHT * (category == "jeans"),
-        BASELINE_PRICE_WEIGHT * PRICE_NUM[price_band],
-        BASELINE_BRAND_WEIGHT * BRAND_NUM[brand_tier],
-        BASELINE_SEASON_WEIGHT * season(launch_month),
-        BASELINE_MARKETING_WEIGHT * marketing,
-    ])
+# --------------------------------------------------
+# NEW SKU DATA
+# --------------------------------------------------
 
+st.header("New SKUs")
 
-def analogue_blends(pool_features, pool_sales):
-    """Leave-one-out blend: each SKU from its 5 nearest neighbours, excluding itself."""
-    blends = np.zeros_like(pool_sales)
-    mean_dists = np.zeros(len(pool_features))
-    for i in range(len(pool_features)):
-        rest_f = np.delete(pool_features, i, axis=0)
-        rest_s = np.delete(pool_sales, i, axis=0)
-        d = np.linalg.norm(rest_f - pool_features[i], axis=1)
-        near = np.argsort(d)[:K_NEIGHBOURS]
-        mean_dists[i] = d[near].mean()
-        w = 1.0 / (d[near] + FINAL_EPS)
-        w = w / w.sum()
-        blends[i] = (rest_s[near] * w[:, None]).sum(axis=0)
-    return blends, mean_dists
+try:
+    new_skus = data.load_new_skus()
 
+    st.success(
+        f"Successfully loaded {len(new_skus)} new SKUs!"
+    )
 
-@st.cache_resource
-def load_and_train():
-    """Load data and train the 3 quantile models once (P10, P50, P90)."""
-    df = pd.read_csv(REPO_ROOT / "data" / "sample_sales.csv")
-    sku_features = np.array([features(r.category, r.price_band, r.brand_tier,
-                                      r.launch_month, r.marketing)
-                             for r in df.itertuples()])
-    sku_sales = df[WEEKS].to_numpy(dtype=float)
-    loo, loo_mean_dists = analogue_blends(sku_features, sku_sales)
-    conf_threshold = float(np.percentile(loo_mean_dists, CONF_PERCENTILE))
-    cat_avg = {cat: sku_sales[df["category"].to_numpy() == cat].mean(axis=0)
-               for cat in df["category"].unique()}
+    st.dataframe(
+        new_skus,
+        width="stretch"
+    )
 
-    rows, ys = [], []
-    for i in range(len(df)):
-        for wk in range(1, HORIZON + 1):
-            rows.append(np.append(sku_features[i], [wk, loo[i, wk - 1]]))
-            ys.append(sku_sales[i, wk - 1])
-    X = pd.DataFrame(rows, columns=COLS)
-    y = np.array(ys)
-    models = {a: GradientBoostingRegressor(loss="quantile", alpha=a, **GBDT_PARAMS).fit(X, y)
-              for a in QUANTILES}
-    return df, sku_features, X, models, conf_threshold, cat_avg
+except Exception as e:
+    st.error(f"Could not load new SKUs: {e}")
 
+# --------------------------------------------------
+# FORECASTING MODEL ARTIFACTS
+# --------------------------------------------------
 
-def forecast_new_sku(new_sku):
-    """Steps 1-4 of the notebook for one new SKU, with confidence-aware fallback."""
-    df, sku_features, X, models, conf_threshold, cat_avg = load_and_train()
-    new_f = features(**new_sku)
+st.header("Forecasting Model")
 
-    # Step 1: 5 most similar past launches + confidence check
-    dist = np.linalg.norm(sku_features - new_f, axis=1)
-    idx = np.argsort(dist)[:K_NEIGHBOURS]
-    nearest = df.iloc[idx].copy()
-    nearest["distance"] = dist[idx].round(2)
+try:
+    model_bundle = predict.load_model_bundle()
 
-    mean_dist = float(dist[idx].mean())
-    is_low_conf = mean_dist > conf_threshold
-    confidence = "Low" if is_low_conf else "High"
-    reason = "closest analogue is far" if is_low_conf else "close analogues found in history"
+    calibration = predict.load_calibration_artifact()
 
-    # Step 2: blended launch curve (50/50 category-average fallback if low confidence)
-    w = 1 / (dist[idx] + BASELINE_EPS)
-    w = w / w.sum()
-    blend = (nearest[WEEKS].to_numpy(dtype=float) * w[:, None]).sum(axis=0)
-    if is_low_conf:
-        blend = LOW_CONF_BLEND_WEIGHT * blend + (1.0 - LOW_CONF_BLEND_WEIGHT) * cat_avg[new_sku["category"]]
+    buy_ratios = predict.load_buy_ratios()
 
-    # Step 3: quantile band, re-centred on (blend + median) / 2 (1.3x wider if low confidence)
-    X_new = pd.DataFrame([np.append(new_f, [wk, blend[wk - 1]]) for wk in range(1, HORIZON + 1)],
-                         columns=COLS)
-    q10, q50, q90 = np.sort(np.vstack([models[a].predict(X_new) for a in QUANTILES]), axis=0)
-    mid = (blend + q50) / 2
-    safe = np.maximum(q50, BASELINE_EPS)
-    low = mid * (q10 / safe)
-    high = mid * (q90 / safe)
-    if is_low_conf:
-        low = np.maximum(0.0, mid - LOW_CONF_BAND_FACTOR * (mid - low))
-        high = mid + LOW_CONF_BAND_FACTOR * (high - mid)
+    st.success(
+        "Model, calibration and buy-quantity artifacts "
+        "loaded successfully!"
+    )
+        # Generate 8-week forecasts
+    predictions, prediction_details = predict.predict_with_details(
+        new_skus_df=new_skus,
+        model_bundle=model_bundle,
+        calibration_offset=float(calibration["offset"]),
+        mode="final",
+        expected_skus=len(new_skus)
+    )
+        # Calculate recommended buy quantity
+    predictions["recommended_buy"] = decision.buy_from_band(
+        predictions["p10"],
+        predictions["p90"]
+    )
 
-    # Step 4: newsvendor buy quantity
-    ratio = CRITICAL_RATIO
-    buy = buy_from_band(low, high, ratio)
+    st.subheader("8-Week Demand Forecast")
 
-    # SHAP: what pushed this product's P50 prediction up or down (average over 8 weeks)
-    top_drivers = drivers(models[QUANTILES[1]], X_new, COLS)
+    st.success("Forecasts generated successfully!")
 
-    forecast = pd.DataFrame({"week": range(1, HORIZON + 1), "low (P10)": np.round(low),
-                             "forecast (P50)": np.round(mid), "high (P90)": np.round(high),
-                             "buy qty": buy}).set_index("week")
-    forecast.attrs["total_buy"] = total_buy(low, high, ratio)
-    return nearest, forecast, ratio, top_drivers, confidence, reason, mean_dist, conf_threshold
+    st.dataframe(
+        predictions,
+        width="stretch"
+    )
 
+except Exception as e:
+    st.error(
+        f"Could not load model artifacts: {e}"
+    )
+# --------------------------------------------------
+# NAIVE VS MODEL COMPARISON
+# --------------------------------------------------
 
-def main():
-    st.set_page_config(page_title="New-SKU launch forecast", layout="wide")
-    st.title("New-SKU launch forecast (ZENITH RT-04 demo)")
-    st.caption("Predicts weeks 1-8 demand for a product with no sales history. "
-               "Data is synthetic sample data (64 past products), not the organizers' dataset.")
+st.divider()
+st.header("📊 Naive vs Model Comparison")
 
-    st.sidebar.header("New product")
-    new_sku = {
-        "category": st.sidebar.selectbox("Category", ["top", "dress", "jeans"]),
-        "price_band": st.sidebar.selectbox("Price band", ["low", "mid", "high"], index=DEFAULT_SELECT_INDEX),
-        "brand_tier": st.sidebar.selectbox("Brand tier", ["value", "mid", "premium"], index=DEFAULT_SELECT_INDEX),
-        "launch_month": st.sidebar.slider("Launch month", 1, MONTHS_PER_YEAR, SEASON_PEAK_MONTH),
-        "marketing": int(st.sidebar.checkbox("Marketing campaign", value=True)),
-    }
+try:
+    import compare_models
 
-    nearest, fc, ratio, top_drivers, confidence, reason, mean_dist, thresh = forecast_new_sku(new_sku)
+    baseline_path = ROOT_DIR / "submission" / "baseline" / "R4_dev_predictions.csv"
+    model_path = CODE_DIR / "artifacts" / "R4_dev_predictions.csv"
+    truth_path = ROOT_DIR / "data" / "dev_truth.csv"
 
-    if confidence == "Low":
-        st.warning(
-            f"**Confidence: Low** — {reason} "
-            f"(mean 5-NN distance `{mean_dist:.2f}` > threshold `{thresh:.2f}`). "
-            "Applying 50/50 category-average blend fallback and 1.3x wider P10-P90 band."
+    baseline_df = pd.read_csv(baseline_path)
+    model_df = pd.read_csv(model_path)
+
+    truth_df = compare_models.load_truth(truth_path)
+
+    baseline_result = compare_models.score(
+        compare_models.validate_submission(baseline_df),
+        truth_df
+    )
+
+    model_result = compare_models.score(
+        compare_models.validate_submission(model_df),
+        truth_df
+    )
+
+    st.success("Both models evaluated successfully!")
+
+    comparison = pd.DataFrame({
+        "Metric": ["WAPE ↓", "Coverage", "Primary Score ↑"],
+        "Baseline": [
+            baseline_result["wape"],
+            baseline_result["coverage"],
+            baseline_result["primary_score"]
+        ],
+        "Our Model": [
+            model_result["wape"],
+            model_result["coverage"],
+            model_result["primary_score"]
+        ]
+    })
+
+    st.dataframe(
+        comparison.style.format({
+            "Baseline": "{:.4f}",
+            "Our Model": "{:.4f}"
+        }),
+        use_container_width=True,
+        hide_index=True
+    )
+
+    col1, col2, col3 = st.columns(3)
+
+    col1.metric(
+        "Model WAPE",
+        f"{model_result['wape']:.4f}",
+        f"{baseline_result['wape'] - model_result['wape']:.4f} improvement"
+    )
+
+    col2.metric(
+        "Model Coverage",
+        f"{model_result['coverage']:.2%}"
+    )
+
+    col3.metric(
+        "Primary Score",
+        f"{model_result['primary_score']:.4f}",
+        f"+{model_result['primary_score'] - baseline_result['primary_score']:.4f}"
+    )
+
+except Exception as e:
+    st.error(f"Could not generate model comparison: {e}")
+    # --------------------------------------------------
+# INVENTORY COST COMPARISON
+# --------------------------------------------------
+
+st.divider()
+st.header("💰 Inventory Cost Analysis")
+
+from config import CU, CO
+
+st.write(f"Understocking cost per unit: ₹{CU}")
+st.write(f"Overstocking cost per unit: ₹{CO}")
+
+st.info(
+    "The cost calculation uses the actual demand from the development "
+    "dataset and the predicted median demand."
+)
+# Calculate inventory costs using development actuals
+
+try:
+    actuals = (
+        truth_df.groupby(["sku_id", "week_number"], as_index=False)
+        ["actual_units"].sum()
+    )
+
+    model_cost_data = actuals.merge(
+        model_df,
+        on=["sku_id", "week_number"]
+    )
+
+    baseline_cost_data = actuals.merge(
+        baseline_df,
+        on=["sku_id", "week_number"]
+    )
+
+    def calculate_inventory_cost(df):
+        buy_qty = decision.buy_from_band(df["p10"], df["p90"])
+
+        understock_cost = (
+            np.maximum(df["actual_units"].to_numpy() - buy_qty, 0).sum() * CU
         )
-    else:
+
+        overstock_cost = (
+            np.maximum(buy_qty - df["actual_units"].to_numpy(), 0).sum() * CO
+        )
+
+        return understock_cost + overstock_cost
+
+    baseline_cost = calculate_inventory_cost(baseline_cost_data)
+    model_cost = calculate_inventory_cost(model_cost_data)
+
+    st.subheader("Development Inventory Cost")
+
+    col1, col2, col3 = st.columns(3)
+
+    col1.metric("Baseline Cost", f"₹{baseline_cost:,.0f}")
+    col2.metric("Our Model Cost", f"₹{model_cost:,.0f}")
+    col3.metric(
+        "Cost Saved",
+        f"₹{baseline_cost - model_cost:,.0f}"
+    )
+
+except Exception as e:
+    st.error(f"Could not calculate inventory costs: {e}")
+    # --------------------------------------------------
+# MANUAL BUY QUANTITY OVERRIDE
+# --------------------------------------------------
+
+st.divider()
+st.header("📝 Manual Buy Quantity Override")
+
+if "override_history" not in st.session_state:
+    st.session_state.override_history = []
+
+if "predictions" in locals() and not predictions.empty:
+
+    # Calculate total recommended quantity per SKU
+    sku_buys = (
+        predictions.groupby("sku_id", as_index=False)
+        .agg(
+            recommended_buy=("recommended_buy", "sum"),
+            forecast_demand=("p50", "sum")
+        )
+    )
+
+    selected_sku = st.selectbox(
+        "Select SKU",
+        sku_buys["sku_id"].tolist()
+    )
+
+    sku_row = sku_buys[
+        sku_buys["sku_id"] == selected_sku
+    ].iloc[0]
+
+    recommended = int(sku_row["recommended_buy"])
+
+    st.metric(
+        "System Recommended Quantity",
+        f"{recommended:,} units"
+    )
+
+    override_qty = st.number_input(
+        "Enter your preferred purchase quantity",
+        min_value=0,
+        value=recommended,
+        step=1,
+        key=f"override_{selected_sku}"
+    )
+
+    if st.button("Save Quantity Override"):
+
+        st.session_state.override_history.append({
+            "SKU": selected_sku,
+            "System Recommendation": recommended,
+            "Manual Quantity": int(override_qty),
+            "Difference": int(override_qty) - recommended
+        })
+
+        st.session_state.override_history = (
+            st.session_state.override_history[-10:]
+        )
+
         st.success(
-            f"**Confidence: High** — {reason} "
-            f"(mean 5-NN distance `{mean_dist:.2f}` <= threshold `{thresh:.2f}`)."
+            f"Override saved for {selected_sku}!"
         )
 
-    st.subheader("1. Five most similar past launches")
-    st.dataframe(nearest[["sku_id", "category", "price_band", "brand_tier",
-                          "launch_month", "marketing", "distance"]],
-                 hide_index=True)
+    # Display override history
+    st.subheader("Last 10 Quantity Overrides")
 
-    st.subheader("2. Weeks 1-8 forecast band")
-    chart = fc[["low (P10)", "forecast (P50)", "high (P90)", "buy qty"]]
-    st.line_chart(chart)
-    st.caption("Low and high are the P10 and P90 of the band. Past data showed about 70% of "
-               f"real weekly sales landing inside it (target was {int(TARGET_COVERAGE * 100)}%).")
+    if st.session_state.override_history:
 
-    st.subheader("3. Buy quantity")
-    st.write(f"Margin lost per stock-out unit Rs.{CU}, markdown loss per unsold unit "
-             f"Rs.{CO}, so critical ratio = {ratio:.2f}. "
-             f"Buy = low + {ratio:.2f} x (high - low), each week.")
-    st.metric("Total buy for 8 weeks", f"{fc.attrs['total_buy']:,} units")
-    st.dataframe(fc)
+        history_df = pd.DataFrame(
+            st.session_state.override_history
+        )
 
-    st.subheader("4. Top demand drivers (SHAP, P50 model)")
-    st.write("Positive = pushes this product's weekly demand up, negative = pushes it down "
-             "(units per week, averaged over weeks 1-8).")
-    named = top_drivers.rename(index=PLAIN_NAMES)
-    st.bar_chart(named)
+        st.dataframe(
+            history_df,
+            use_container_width=True,
+            hide_index=True
+        )
 
+    else:
+        st.info("No manual overrides have been recorded yet.")
 
-if __name__ == "__main__":
-    main()
+else:
+    st.warning("Forecast predictions are not available.")
+    # --------------------------------------------------
+# TOP 10 SKUs BY RECOMMENDED BUY QUANTITY
+# --------------------------------------------------
+
+st.divider()
+st.header("🏆 Top 10 SKUs by Recommended Purchase Quantity")
+
+if "predictions" in locals() and not predictions.empty:
+
+    top_10_skus = (
+        predictions.groupby("sku_id", as_index=False)
+        .agg(
+            recommended_buy=("recommended_buy", "sum"),
+            forecast_demand=("p50", "sum")
+        )
+        .sort_values(
+            by="recommended_buy",
+            ascending=False
+        )
+        .head(10)
+        .reset_index(drop=True)
+    )
+
+    top_10_skus.index += 1
+    top_10_skus.index.name = "Rank"
+
+    st.dataframe(
+        top_10_skus,
+        use_container_width=True
+    )
+
+else:
+    st.warning("Forecast predictions are not available.")
+    # --------------------------------------------------
+# MODEL MODE
+# --------------------------------------------------
+
+st.divider()
+st.header("⚙️ Model Configuration")
+
+from config import MODE
+
+st.success(f"Active Forecasting Mode: {MODE.upper()}")
+# --------------------------------------------------
+# FORECAST METRICS PANEL
+# --------------------------------------------------
+
+st.divider()
+st.header("📈 Forecast Metrics")
+
+if "predictions" in locals() and not predictions.empty:
+
+    total_skus = predictions["sku_id"].nunique()
+
+    total_demand = predictions.groupby("sku_id")["p50"].sum().sum()
+
+    total_buy = predictions.groupby("sku_id")["recommended_buy"].sum().sum()
+
+    average_weekly_demand = predictions["p50"].mean()
+
+    low_confidence_count = (
+        prediction_details.groupby("sku_id")["is_low_conf"]
+        .max()
+        .sum()
+    )
+
+    col1, col2, col3 = st.columns(3)
+
+    col1.metric("Total SKUs Forecasted", f"{total_skus:,}")
+    col2.metric("Total 8-Week Demand", f"{total_demand:,.0f} units")
+    col3.metric("Total Recommended Buy", f"{total_buy:,.0f} units")
+
+    col4, col5 = st.columns(2)
+
+    col4.metric(
+        "Average Weekly Demand",
+        f"{average_weekly_demand:,.2f} units"
+    )
+
+    col5.metric(
+        "Low-Confidence SKUs",
+        f"{int(low_confidence_count)}"
+    )
+
+else:
+    st.warning("Forecast metrics are unavailable.")
