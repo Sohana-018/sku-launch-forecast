@@ -9,9 +9,10 @@ import sys
 
 import pandas as pd
 
-ROOT = Path(__file__).resolve().parent
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+CODE_ROOT = Path(__file__).resolve().parent
+ROOT = CODE_ROOT.parent
+if str(CODE_ROOT) not in sys.path:
+    sys.path.insert(0, str(CODE_ROOT))
 
 from config import HORIZON, TRAIN_CUTOFF  # noqa: E402
 from uncertainty import unsure_score  # noqa: E402

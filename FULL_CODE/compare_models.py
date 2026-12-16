@@ -20,7 +20,7 @@ from config import (
     W_WAPE,
 )
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_TRUTH = ROOT / "pack" / "data" / "dev_truth.csv"
 
 REQUIRED_SUB = ["sku_id", "week_number", "p10", "p50", "p90"]

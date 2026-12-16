@@ -4,6 +4,8 @@ Run:  streamlit run app.py
 Same logic as forecast.ipynb, wrapped in a small web page.
 Data is synthetic (data/sample_sales.csv), not the organizers' dataset.
 """
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -37,6 +39,7 @@ from config import (
 from decision import CRITICAL_RATIO, buy_from_band, total_buy
 from explain import PLAIN_NAMES, drivers
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
 WEEKS = [f"week_{i}" for i in range(1, HORIZON + 1)]
 COLS = ["cat_top", "cat_dress", "cat_jeans", "price_band",
         "brand_tier", "season", "marketing", "week", "analogue_blend"]
@@ -77,7 +80,7 @@ def analogue_blends(pool_features, pool_sales):
 @st.cache_resource
 def load_and_train():
     """Load data and train the 3 quantile models once (P10, P50, P90)."""
-    df = pd.read_csv("data/sample_sales.csv")
+    df = pd.read_csv(REPO_ROOT / "data" / "sample_sales.csv")
     sku_features = np.array([features(r.category, r.price_band, r.brand_tier,
                                       r.launch_month, r.marketing)
                              for r in df.itertuples()])

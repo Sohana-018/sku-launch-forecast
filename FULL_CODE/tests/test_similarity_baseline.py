@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
@@ -242,7 +243,7 @@ EXPECTED_LOO_FIRST5 = [
 
 @pytest.fixture(scope="module")
 def sample_pool():
-    df = pd.read_csv(ROOT / "data" / "sample_sales.csv")
+    df = pd.read_csv(REPO_ROOT / "data" / "sample_sales.csv")
     pool_features = np.array([similarity.features(r, mode="baseline") for r in df.itertuples()])
     pool_sales = df[WEEKS].to_numpy(dtype=float)
     cat_avg = {

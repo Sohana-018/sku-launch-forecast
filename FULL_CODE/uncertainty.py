@@ -8,9 +8,10 @@ import sys
 import numpy as np
 import pandas as pd
 
-ROOT = Path(__file__).resolve().parent
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+CODE_ROOT = Path(__file__).resolve().parent
+ROOT = CODE_ROOT.parent
+if str(CODE_ROOT) not in sys.path:
+    sys.path.insert(0, str(CODE_ROOT))
 
 from config import DAYS_PER_WEEK, HORIZON, K_NEIGHBOURS, UNCERTAINTY_WEIGHTS  # noqa: E402
 from similarity import (  # noqa: E402

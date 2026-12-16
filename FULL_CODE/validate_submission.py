@@ -9,9 +9,9 @@ import sys
 
 import pandas as pd
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 EVALUATE_SCRIPT = ROOT / "pack" / "evaluate.py"
-DEFAULT_SUBMISSION = "submission/R4_predictions.csv"
+DEFAULT_SUBMISSION = str(ROOT / "submission" / "R4_predictions.csv")
 
 
 def _count_rows_and_skus(csv_path: Path) -> tuple[int, int]:

@@ -241,7 +241,11 @@ def test_resolve_data_dir_priority_and_missing_errors(
         run_mod.resolve_data_dir()
 
 
-def test_run_pipeline_uses_full_history_encoder_and_eligible_pool(tmp_path: Path):
+def test_run_pipeline_uses_full_history_encoder_and_eligible_pool(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(run_mod.validate_sub_mod, "EVALUATE_SCRIPT", tmp_path / "absent_pack" / "evaluate.py")
     dataset_dir = _write_synthetic_competition_dataset(
         tmp_path / "comp_data",
         n_eligible=49,
@@ -380,7 +384,11 @@ sys.exit(0)
     assert "bad submission" in fail_err
 
 
-def test_no_dev_truth_leakage_and_oof_calibration_equivalence(tmp_path: Path):
+def test_no_dev_truth_leakage_and_oof_calibration_equivalence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(run_mod.validate_sub_mod, "EVALUATE_SCRIPT", tmp_path / "absent_pack" / "evaluate.py")
     clean_dir = _write_synthetic_competition_dataset(
         tmp_path / "clean_data",
         n_eligible=40,
@@ -472,6 +480,7 @@ def test_explicit_final_mode_in_run_ignores_conflicting_global_mode(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
+    monkeypatch.setattr(run_mod.validate_sub_mod, "EVALUATE_SCRIPT", tmp_path / "absent_pack" / "evaluate.py")
     dataset_dir = _write_synthetic_competition_dataset(
         tmp_path / "mode_data",
         n_eligible=48,
@@ -591,7 +600,11 @@ def test_cli_console_reports_in_sample_cov_label(
     assert "after_cov" not in out
 
 
-def test_run_pipeline_generates_unique_run_id_and_rejects_cross_run_pairing(tmp_path: Path):
+def test_run_pipeline_generates_unique_run_id_and_rejects_cross_run_pairing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(run_mod.validate_sub_mod, "EVALUATE_SCRIPT", tmp_path / "absent_pack" / "evaluate.py")
     dataset_dir = _write_synthetic_competition_dataset(
         tmp_path / "pair_data",
         n_eligible=40,
@@ -788,7 +801,11 @@ sys.exit(0)
     )
 
 
-def test_pipeline_writes_validated_buy_ratio_artifact_paired_with_run(tmp_path: Path):
+def test_pipeline_writes_validated_buy_ratio_artifact_paired_with_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(run_mod.validate_sub_mod, "EVALUATE_SCRIPT", tmp_path / "absent_pack" / "evaluate.py")
     dataset_dir = _write_synthetic_competition_dataset(
         tmp_path / "br_data",
         n_eligible=40,

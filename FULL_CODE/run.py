@@ -34,7 +34,7 @@ import predict as predict_mod
 import uncertainty as uncertainty_mod
 import validate_submission as validate_sub_mod
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 REQUIRED_DATA_FILES = (
     "sku_attributes_history.csv",
     "weekly_sales_history.csv",

@@ -1,83 +1,108 @@
-# sku-launch-forecast
+# New-SKU Launch Demand Forecast
 
-Forecasting the first 8 weeks of demand for a **brand-new retail product** (cold start: no
-sales history), using only its attributes and the launch curves of similar past products.
+Cold-start demand forecasting and newsvendor buy-quantity recommendation for brand-new retail SKUs over their first **8 weeks** (`HORIZON = 8`) with no prior sales history.
 
-Built for ZENITH '26, problem RT-04 (cold-start demand forecasting).
+Given product attributes (`category`, `sub_category`, `colour`, `material`, `price_inr`, `price_band`, `brand_tier`, `launch_month`, `marketing_spend_flag`) and holiday calendar flags, the pipeline:
 
-## Problem
+1. Finds the nearest historical analogue launches and builds leave-one-out / similarity-weighted curves (`similarity.py`).
+2. Trains quantile Gradient Boosting models (`P10`, `P50`, `P90`) with out-of-fold conformal calibration and non-crossing enforcement (`model.py`, `calibrate.py`).
+3. Measures similarity confidence (`uncertainty.py`) and applies confidence-aware interval widening and category fallback when analogues are distant.
+4. Converts calibrated `P10`–`P90` bands into optimal newsvendor order quantities using the critical ratio `CU / (CU + CO)` (`decision.py`) and explains top demand drivers via SHAP (`explain.py`).
 
-A retailer launches new products every season. Before a launch we must decide how many units
-to buy, but the product has no sales history. Buy too little and we stock out (lost margin);
-buy too much and we clear the leftover at markdown (loss).
+---
 
-## Approach
+## Repository Structure
 
-Given only the new product's attributes (category, price band, brand tier, launch month,
-marketing flag):
-
-1. **Similarity finder** - encode attributes as numbers and find the 5 closest past launches
-   (category weighted highest, then price band).
-2. **Blended launch curve** - average those launches' week 1-8 sales, closer ones counting
-   more, to get a base forecast.
-3. **Quantile model band (with leave-one-out analogue features)** - for each training SKU,
-   compute its leave-one-out analogue blend (weeks 1-8) from its 5 nearest neighbours excluding
-   itself and pass it as an input feature to three gradient-boosting models (10th / 50th / 90th
-   percentile); for a new SKU, pass its 5-neighbour blend from history.
-4. **Buy rule** - the newsvendor critical ratio, `stockout cost / (stockout + markdown cost)`,
-   picks the point of the band to buy at, per week.
-5. **Check and explain** - leave-one-out backtest WAPE across products, SKU-grouped
-   cross-validation (`GroupKFold` by `sku_id`) WAPE and band coverage on unseen products with no
-   leakage, and **SHAP** (`shap.TreeExplainer` on the P50 model) for the top demand drivers.
-6. **Confidence-aware similarity** - scores each new SKU by the mean distance to its 5 nearest
-   analogues against the 75th percentile of leave-one-out history distances (`1.20`). Above
-   threshold (`low confidence`, `"closest analogue is far"`), the app and notebook fall back
-   50/50 toward the category-average curve and widen the P10-P90 band by `1.3x` around P50.
-
-## Results (sample data)
-
-Evaluated on `data/sample_sales.csv` (64 synthetic products, 8 weeks each) with leak-free SKU-grouped cross-validation:
-
-- **Blend leave-one-out WAPE (64 SKUs):** `21.2%`
-- **Baseline SKU-grouped CV WAPE:** `13.9%` | **Band coverage:** `69.7%` (target `80%`)
-- **Confidence-aware SKU-grouped CV WAPE:** `14.8%` | **Band coverage:** `69.9%` (target `80%`)
-- **Normal vs. unusual SKU comparison:** `top / mid / mid / Oct / mkt=1` scores `high confidence` (`mean dist 0.63`, total buy `1,538` units); `jeans / high / value / Apr / mkt=0` scores `low confidence` (`mean dist 1.46`, `"closest analogue is far"`, total buy `687` units with wider band)
-
-## Run the demo
-
-An interactive app that uses the same logic as `forecast.ipynb`. Pick a category, price band,
-brand tier, launch month and marketing flag, and it shows the 5 most similar past launches,
-the weeks 1-8 forecast band (P10 / P50 / P90), the buy quantity per week and in total, and the
-top SHAP demand drivers.
-
+```text
+.
+├── FULL_CODE/           # Pipeline modules, Streamlit app, notebook, tests, artifacts, requirements
+├── submission/          # Generated submission CSV (R4_predictions.csv)
+├── .gitignore
+└── README.md
 ```
+
+`data/`, `pack/`, `models/`, `.env`, `.venv/`, and `node_modules/` are gitignored.
+
+---
+
+## Data Setup
+
+Place the competition pack CSVs inside `data/` at the repository root (or extract the organiser bundle into `pack/` so CSVs sit in `pack/data/`):
+
+- `sku_attributes_history.csv`
+- `weekly_sales_history.csv`
+- `new_skus.csv`
+- `holiday_calendar.csv`
+- `dev_truth.csv`
+- `sample_sales.csv` (synthetic demo dataset used by `FULL_CODE/app.py` and `FULL_CODE/forecast.ipynb`)
+
+The data loader resolves `R4_DATA` (if set), then `data/`, then `pack/data/`.
+
+---
+
+## Setup & Tests
+
+Install dependencies from `FULL_CODE/requirements.txt`:
+
+```bash
+cd FULL_CODE
 pip install -r requirements.txt
+```
+
+Run the test suite from inside `FULL_CODE/`:
+
+```bash
+cd FULL_CODE
+python -m pytest -q
+```
+
+---
+
+## Running the Pipeline & Regenerating the Submission
+
+Run the end-to-end final pipeline from inside `FULL_CODE/` to train, calibrate, validate against `pack/evaluate.py --check-only`, and regenerate `submission/R4_predictions.csv`:
+
+```bash
+cd FULL_CODE
+python run.py --mode final --require-official-check
+```
+
+Optional commands (from inside `FULL_CODE/`):
+
+- **Include honest `dev_truth` holdout evaluation:**
+  ```bash
+  python run.py --mode final --require-official-check --dev-holdout-out artifacts/dev_holdout.json
+  ```
+- **Validate the submission format:**
+  ```bash
+  python validate_submission.py ../submission/R4_predictions.csv
+  ```
+- **Score against `pack/data/dev_truth.csv`:**
+  ```bash
+  python compare_models.py ../submission/R4_predictions.csv
+  ```
+
+---
+
+## Interactive Demo App & Notebook
+
+Launch the Streamlit demo from inside `FULL_CODE/` (uses synthetic `../data/sample_sales.csv` and displays analogue curves, confidence badges, `P10`–`P90` bands, SHAP drivers, and buy quantities):
+
+```bash
+cd FULL_CODE
 streamlit run app.py
 ```
 
-Then open http://localhost:8501 in your browser. The first load takes a few seconds while the
-three quantile models train. Numbers come from the synthetic sample data in
-`data/sample_sales.csv`, not the organizers' dataset.
+The walkthrough notebook is available at `FULL_CODE/forecast.ipynb`.
 
-## How to run
+---
 
-```
-pip install -r requirements.txt
-jupyter notebook forecast.ipynb
-```
+## Honest Holdout Results (107-SKU `dev_truth`)
 
-Run all cells top to bottom. Everything runs on the included sample data; no downloads needed.
+Evaluated strictly on the **107-SKU holdout** (`dev_truth.csv`) with the training cutoff at `2025-07-07` (`712` training SKUs) in **final mode**:
 
-## Files
-
-- `app.py` - interactive Streamlit demo app
-- `forecast.ipynb` - the whole pipeline, step by step, with plots
-- `data/sample_sales.csv` - 64 synthetic past products (8 weeks of sales each)
-- `requirements.txt` - Python packages
-
-## Data note
-
-`data/sample_sales.csv` is **synthetic sample data we generated to demonstrate the method**.
-It is not the organizers' dataset. On real data the same code applies: replace the CSV and
-the `new_sku` attributes in the notebook.
-The pack's CSVs go in `data/`, and `data/` is gitignored.
+| Metric | Value |
+| :--- | :---: |
+| **WAPE** | **41.1%** |
+| **P10–P90 Coverage** | **78.6%** |
+| **Primary Score** | **0.6740** |

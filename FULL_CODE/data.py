@@ -9,7 +9,7 @@ import pandas as pd
 
 from config import DAYS_PER_WEEK, HORIZON, MIN_LAUNCH_DATE, MODE, TRAIN_CUTOFF
 
-REPO_DATA_DIR = Path(__file__).resolve().parent / "data"
+REPO_DATA_DIR = Path(__file__).resolve().parents[1] / "data"
 DATA_DIR = Path(os.environ.get("R4_DATA", REPO_DATA_DIR))
 TRAIN_OUTPUT_PATH = REPO_DATA_DIR / "train_clean.csv"
 

@@ -10,7 +10,7 @@ import pandas as pd
 from config import K_NEIGHBOURS, PREVIEW_NEW_SKUS
 from similarity import features, find_neighbours, fit_encoder
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = (
     ROOT / "data"
     if (ROOT / "data" / "sku_attributes_history.csv").exists()

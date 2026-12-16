@@ -17,8 +17,9 @@ from config import CONF_PERCENTILE, HORIZON, K_NEIGHBOURS, MODE, QUANTILES, TARG
 import data as data_mod
 import model as model_mod
 
-ROOT = Path(__file__).resolve().parent
-DEFAULT_ARTIFACTS_DIR = ROOT / "artifacts"
+CODE_ROOT = Path(__file__).resolve().parent
+ROOT = CODE_ROOT.parent
+DEFAULT_ARTIFACTS_DIR = CODE_ROOT / "artifacts"
 DEFAULT_MODEL_PATH = DEFAULT_ARTIFACTS_DIR / "model_bundle.joblib"
 DEFAULT_CALIBRATION_PATH = DEFAULT_ARTIFACTS_DIR / "calibration.json"
 DEFAULT_BUY_RATIOS_PATH = DEFAULT_ARTIFACTS_DIR / "buy_ratios.joblib"
