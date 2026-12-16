@@ -978,3 +978,80 @@ def test_dev_holdout_cli_reports_honest_before_after(
         run_mod.run_dev_holdout(paths, raw, empty, empty, dev_truth_path=tmp_path / "short.csv")
     with pytest.raises(FileNotFoundError, match="dev_truth.csv not found"):
         run_mod.run_dev_holdout(paths, raw, empty, empty)
+
+
+def test_dev_holdout_dev_preds_out_is_additive_only(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+):
+    dataset_dir = _write_synthetic_competition_dataset(
+        tmp_path / "dev_data",
+        n_eligible=48,
+        n_prehistory=8,
+        n_new_skus=6,
+    )
+    dev_ids = [f"HIST-{i:04d}" for i in range(1, 9)]
+    truth = _write_dev_truth_subset(dataset_dir, dev_ids, tmp_path / "dev_truth_subset.csv")
+    dev_out_with_preds = tmp_path / "with_preds" / "dev_holdout.json"
+    dev_preds_out = tmp_path / "with_preds" / "R4_dev_predictions.csv"
+
+    # Baseline run without --dev-preds-out
+    dev_out_plain = tmp_path / "plain" / "dev_holdout.json"
+    rc_plain = run_mod.main([
+        "--data-dir", str(dataset_dir),
+        "--model-out", str(tmp_path / "plain" / "model_bundle.joblib"),
+        "--calibration-out", str(tmp_path / "plain" / "calibration.json"),
+        "--output", str(tmp_path / "plain" / "R4_predictions.csv"),
+        "--expected-skus", "6",
+        "--evaluate-script", str(tmp_path / "no_evaluate.py"),
+        "--skip-uncertainty",
+        "--dev-holdout-out", str(dev_out_plain),
+        "--dev-truth", str(truth),
+    ])
+    assert rc_plain == 0
+
+    # Additive --dev-preds-out alongside --dev-holdout-out
+    rc_both = run_mod.main([
+        "--data-dir", str(dataset_dir),
+        "--model-out", str(tmp_path / "with_preds" / "model_bundle.joblib"),
+        "--calibration-out", str(tmp_path / "with_preds" / "calibration.json"),
+        "--output", str(tmp_path / "with_preds" / "R4_predictions.csv"),
+        "--expected-skus", "6",
+        "--evaluate-script", str(tmp_path / "no_evaluate.py"),
+        "--skip-uncertainty",
+        "--dev-holdout-out", str(dev_out_with_preds),
+        "--dev-preds-out", str(dev_preds_out),
+        "--dev-truth", str(truth),
+    ])
+    out_both = capsys.readouterr().out
+    assert rc_both == 0
+    assert "Dev preds      :" in out_both
+
+    # JSON output matches identical metrics (excluding run_id)
+    r_plain = json.loads(dev_out_plain.read_text(encoding="utf-8"))
+    r_both = json.loads(dev_out_with_preds.read_text(encoding="utf-8"))
+    r_plain.pop("run_id")
+    r_both.pop("run_id")
+    assert r_both == r_plain
+
+    preds_df = pd.read_csv(dev_preds_out, dtype={"sku_id": str})
+    assert list(preds_df.columns) == ["sku_id", "week_number", "p10", "p50", "p90", "is_low_conf"]
+    assert len(preds_df) == 8 * config.HORIZON
+    assert set(preds_df["sku_id"]) == set(dev_ids)
+    assert (preds_df["p10"] <= preds_df["p50"]).all() and (preds_df["p50"] <= preds_df["p90"]).all()
+
+    # --dev-preds-out also works cleanly without --dev-holdout-out
+    solo_preds = tmp_path / "solo" / "R4_dev_predictions.csv"
+    rc_solo = run_mod.main([
+        "--data-dir", str(dataset_dir),
+        "--model-out", str(tmp_path / "solo" / "model_bundle.joblib"),
+        "--calibration-out", str(tmp_path / "solo" / "calibration.json"),
+        "--output", str(tmp_path / "solo" / "R4_predictions.csv"),
+        "--expected-skus", "6",
+        "--evaluate-script", str(tmp_path / "no_evaluate.py"),
+        "--skip-uncertainty",
+        "--dev-preds-out", str(solo_preds),
+        "--dev-truth", str(truth),
+    ])
+    assert rc_solo == 0
+    pd.testing.assert_frame_equal(preds_df, pd.read_csv(solo_preds, dtype={"sku_id": str}))

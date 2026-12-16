@@ -219,6 +219,7 @@ def run_dev_holdout(
     target_coverage: float = TARGET_COVERAGE,
     mode: str = MODE,
     use_confidence_fallback: bool = False,
+    dev_preds_path: str | Path | None = None,
 ) -> dict:
     """Honest before/after comparison on dev_truth SKUs the model never saw.
 
@@ -281,6 +282,12 @@ def run_dev_holdout(
         mode=mode,
         use_confidence_fallback=use_confidence_fallback,
     )
+    if dev_preds_path is not None:
+        preds_out = Path(dev_preds_path)
+        preds_out.parent.mkdir(parents=True, exist_ok=True)
+        details[
+            ["sku_id", "week_number", "p10", "p50", "p90", "is_low_conf"]
+        ].to_csv(preds_out, index=False)
     holdout_df = details[["sku_id", "week_number"]].copy()
     holdout_df["p10"] = details["uncalibrated_p10"].to_numpy(dtype=float)
     holdout_df["p50"] = details["uncalibrated_p50"].to_numpy(dtype=float)
@@ -455,6 +462,7 @@ def run_pipeline(
     require_official_check: bool = False,
     compute_uncertainty: bool = True,
     verbose: bool = False,
+    dev_preds_path: str | Path | None = None,
 ) -> dict:
     """Execute end-to-end training, OOF conformal calibration, artifact persistence, and submission prediction.
 
@@ -589,7 +597,8 @@ def run_pipeline(
     # 10. Optional honest dev-holdout before/after comparison (separate model, diagnostic only).
     dev_holdout = None
     saved_dev_path = None
-    if dev_holdout_path is not None:
+    saved_dev_preds_path = None
+    if dev_holdout_path is not None or dev_preds_path is not None:
         dev_holdout = run_dev_holdout(
             paths,
             raw_history_attrs,
@@ -602,9 +611,13 @@ def run_pipeline(
             target_coverage=target_coverage,
             mode=mode,
             use_confidence_fallback=use_confidence_fallback,
+            dev_preds_path=dev_preds_path,
         )
         dev_holdout["run_id"] = run_id
-        saved_dev_path = save_dev_holdout_report(dev_holdout, dev_holdout_path)
+        if dev_holdout_path is not None:
+            saved_dev_path = save_dev_holdout_report(dev_holdout, dev_holdout_path)
+        if dev_preds_path is not None:
+            saved_dev_preds_path = Path(dev_preds_path)
 
     ref = buy_ratio_artifact["reference"]
     artifacts = {
@@ -615,6 +628,8 @@ def run_pipeline(
     }
     if saved_dev_path is not None:
         artifacts["dev_holdout"] = str(saved_dev_path)
+    if saved_dev_preds_path is not None:
+        artifacts["dev_preds"] = str(saved_dev_preds_path)
 
     return {
         "run_id": run_id,
@@ -689,6 +704,14 @@ def main(argv: list[str] | None = None) -> int:
         help="Optional dev_truth.csv path for --dev-holdout-out (default: <data-dir>/dev_truth.csv).",
     )
     parser.add_argument(
+        "--dev-preds-out",
+        default=None,
+        help=(
+            "Optional CSV path for writing dev-holdout predictions "
+            "(sku_id, week_number, p10, p50, p90, is_low_conf)."
+        ),
+    )
+    parser.add_argument(
         "--output",
         default=str(predict_mod.DEFAULT_SUBMISSION_PATH),
         help=f"Output submission CSV path (default: {predict_mod.DEFAULT_SUBMISSION_PATH}).",
@@ -745,6 +768,7 @@ def main(argv: list[str] | None = None) -> int:
             require_official_check=args.require_official_check,
             compute_uncertainty=not args.skip_uncertainty,
             verbose=args.verbose,
+            dev_preds_path=args.dev_preds_out,
         )
     except (FileNotFoundError, ValueError, RuntimeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -795,12 +819,15 @@ def main(argv: list[str] | None = None) -> int:
         def _fmt(val: float | None) -> str:
             return "n/a" if val is None else f"{val:.4f}"
 
-        print(
-            f"Dev holdout    : {summary['artifacts']['dev_holdout']} "
-            f"(train={dh['n_train_skus']}, dev={dh['n_dev_skus']}, q={dh['q']:.4f}; "
-            f"coverage {hb['coverage']:.3f} -> {ha['coverage']:.3f}, "
-            f"primary {_fmt(hb['primary_score'])} -> {_fmt(ha['primary_score'])})"
-        )
+        if "dev_holdout" in summary["artifacts"]:
+            print(
+                f"Dev holdout    : {summary['artifacts']['dev_holdout']} "
+                f"(train={dh['n_train_skus']}, dev={dh['n_dev_skus']}, q={dh['q']:.4f}; "
+                f"coverage {hb['coverage']:.3f} -> {ha['coverage']:.3f}, "
+                f"primary {_fmt(hb['primary_score'])} -> {_fmt(ha['primary_score'])})"
+            )
+        if "dev_preds" in summary["artifacts"]:
+            print(f"Dev preds      : {summary['artifacts']['dev_preds']}")
     if summary["uncertainty"] is not None:
         u = summary["uncertainty"]
         print(
