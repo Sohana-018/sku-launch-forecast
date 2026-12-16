@@ -1,0 +1,87 @@
+{
+  "scope": "dev_holdout_trained_before_cutoff",
+  "train_cutoff": "2025-07-07",
+  "dev_truth_path": "C:\\Users\\vishn\\Desktop\\btech\\hacathons\\R4_New_Product_Demand_Forecasting\\data\\dev_truth.csv",
+  "n_train_skus": 712,
+  "n_dev_skus": 107,
+  "q": 0.045149604352495515,
+  "train_oof_before": {
+    "n_rows": 5696,
+    "horizon": 8,
+    "coverage": 0.7621137640449438,
+    "target_coverage": 0.8,
+    "coverage_error": -0.03788623595505625,
+    "wape": 0.4212557977549493,
+    "mean_width": 405.6997421156952,
+    "interval_score": 618.0605014035579,
+    "scaled_interval_score": 2.047979471758935,
+    "c_wape": 0.5787442022450506,
+    "c_cov": 0.9526422050561797,
+    "c_int": 0.4880051320602663,
+    "primary_score": 0.6586078424201152
+  },
+  "train_oof_after_in_sample": {
+    "n_rows": 5696,
+    "horizon": 8,
+    "coverage": 0.8002106741573034,
+    "target_coverage": 0.8,
+    "coverage_error": 0.0002106741573033588,
+    "wape": 0.4212557977549493,
+    "mean_width": 431.09376255417703,
+    "interval_score": 618.5761063858248,
+    "scaled_interval_score": 2.0496879589002766,
+    "c_wape": 0.5787442022450506,
+    "c_cov": 0.9997366573033708,
+    "c_int": 0.48757801027493086,
+    "primary_score": 0.6703173872141127
+  },
+  "holdout_before": {
+    "n_rows": 856,
+    "horizon": 8,
+    "coverage": 0.7605140186915887,
+    "target_coverage": 0.8,
+    "coverage_error": -0.0394859813084113,
+    "wape": 0.410914083840055,
+    "mean_width": 393.66106689139923,
+    "interval_score": 675.7213176491131,
+    "scaled_interval_score": 2.013841076758457,
+    "c_wape": 0.589085916159945,
+    "c_cov": 0.9506425233644858,
+    "c_int": 0.4965397308103857,
+    "primary_score": 0.6655931401586463
+  },
+  "holdout_after": {
+    "n_rows": 856,
+    "horizon": 8,
+    "coverage": 0.7862149532710281,
+    "target_coverage": 0.8,
+    "coverage_error": -0.013785046728971961,
+    "wape": 0.410914083840055,
+    "mean_width": 418.9599100921512,
+    "interval_score": 672.4504805472894,
+    "scaled_interval_score": 2.0040930549941676,
+    "c_wape": 0.589085916159945,
+    "c_cov": 0.982768691588785,
+    "c_int": 0.4989767362514581,
+    "primary_score": 0.673990233030882
+  },
+  "buy_ratio": {
+    "train_rank_k": 509,
+    "train_quantile": 1.2375155057300389,
+    "ratio_rule": {
+      "total_buy": 296793.0628338399,
+      "share_actual_le_buy": 0.6728971962616822,
+      "stockout_units": 46821.16329141152,
+      "overstock_units": 56393.226125251436,
+      "cost_inr": 13875690.748302419
+    },
+    "p50_rule": {
+      "total_buy": 239829.77300858535,
+      "share_actual_le_buy": 0.37383177570093457,
+      "stockout_units": 73432.08329388034,
+      "overstock_units": 26040.856302465676,
+      "cost_inr": 16769685.162973322
+    }
+  },
+  "run_id": "800bc440-764d-4ca1-8ca4-be2176bd7562"
+}

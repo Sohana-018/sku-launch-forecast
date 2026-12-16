@@ -1,0 +1,89 @@
+{
+  "method": "cqr_normalized_median",
+  "offset": 0.0376645383668632,
+  "q": 0.0376645383668632,
+  "offset_source": "fitted_on_input",
+  "evaluation_scope": "in_sample_on_fitted_oof",
+  "before_label": "uncalibrated_oof",
+  "after_label": "in_sample_calibrated_oof",
+  "target_coverage": 0.8,
+  "eval_n_samples": 8400,
+  "n_samples": 8400,
+  "k": 6721,
+  "fit_provenance": {
+    "source": "fitted_on_input",
+    "n_samples": 8400,
+    "k": 6721,
+    "target_coverage": 0.8
+  },
+  "diagnostics": {
+    "n_zero_guarded": 0,
+    "n_lower_clipped_zero": 27,
+    "n_lower_clamped_to_p50": 0,
+    "n_upper_raised_to_p50": 0
+  },
+  "before": {
+    "n_rows": 8400,
+    "horizon": 8,
+    "coverage": 0.7711904761904762,
+    "target_coverage": 0.8,
+    "coverage_error": -0.02880952380952384,
+    "wape": 0.4204694154859142,
+    "mean_width": 422.82476067010106,
+    "interval_score": 643.1565072829652,
+    "scaled_interval_score": 2.0448648996824397,
+    "c_wape": 0.5795305845140858,
+    "c_cov": 0.9639880952380953,
+    "c_int": 0.4887837750793901,
+    "primary_score": 0.6620329407798838
+  },
+  "after": {
+    "n_rows": 8400,
+    "horizon": 8,
+    "coverage": 0.8001190476190476,
+    "target_coverage": 0.8,
+    "coverage_error": 0.00011904761904757422,
+    "wape": 0.4204694154859142,
+    "mean_width": 444.7635316709421,
+    "interval_score": 642.1405201095376,
+    "scaled_interval_score": 2.0416346493686452,
+    "c_wape": 0.5795305845140858,
+    "c_cov": 0.9998511904761905,
+    "c_int": 0.4895913376578387,
+    "primary_score": 0.6711198489761749
+  },
+  "fold_offsets": {
+    "0": 0.03593794640264107,
+    "1": 0.0376645383668632,
+    "2": 0.036493453223198025,
+    "3": 0.04627845927882471,
+    "4": 0.03805622755541189,
+    "5": 0.04128818728123112,
+    "6": 0.03742959643819156,
+    "7": 0.029460595332737503
+  },
+  "cross_fitted_scope": "cross_fitted_oof_diagnostic_not_independent_holdout",
+  "cross_fitted_oof_after": {
+    "n_rows": 8400,
+    "horizon": 8,
+    "coverage": 0.8003571428571429,
+    "target_coverage": 0.8,
+    "coverage_error": 0.00035714285714283367,
+    "wape": 0.4204694154859141,
+    "mean_width": 444.8139641523326,
+    "interval_score": 642.426211713338,
+    "scaled_interval_score": 2.042542983073008,
+    "c_wape": 0.5795305845140859,
+    "c_cov": 0.9995535714285715,
+    "c_int": 0.489364254231748,
+    "primary_score": 0.6710113817003566
+  },
+  "run_id": "800bc440-764d-4ca1-8ca4-be2176bd7562",
+  "settings": {
+    "mode": "final",
+    "k": 5,
+    "percentile": 75.0,
+    "use_confidence_fallback": false,
+    "target_coverage": 0.8
+  }
+}
