@@ -1,6 +1,6 @@
 """Shared project constants (values only, no logic)."""
 
-MODE = "baseline"
+MODE = "final"
 HORIZON = 8
 DAYS_PER_WEEK = 7
 MONTHS_PER_YEAR = 12

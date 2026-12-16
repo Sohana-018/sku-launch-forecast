@@ -1,0 +1,814 @@
+"""One-command final-mode orchestration pipeline for RT-04 New Product Demand Forecasting."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import uuid
+
+import joblib
+import numpy as np
+import pandas as pd
+
+import calibrate
+import compare_models
+from config import (
+    ALPHA,
+    CONF_PERCENTILE,
+    CV_FOLDS,
+    CO,
+    CU,
+    HORIZON,
+    K_NEIGHBOURS,
+    MODE,
+    TARGET_COVERAGE,
+    TRAIN_CUTOFF,
+)
+import data as data_mod
+import model as model_mod
+import predict as predict_mod
+import uncertainty as uncertainty_mod
+import validate_submission as validate_sub_mod
+
+ROOT = Path(__file__).resolve().parent
+REQUIRED_DATA_FILES = (
+    "sku_attributes_history.csv",
+    "weekly_sales_history.csv",
+    "holiday_calendar.csv",
+    "new_skus.csv",
+)
+DEFAULT_EVALUATE_SCRIPT = validate_sub_mod.EVALUATE_SCRIPT
+
+
+class OfficialCheckError(RuntimeError):
+    """Raised when the official organiser evaluator rejects a submission."""
+
+    def __init__(self, message: str, returncode: int) -> None:
+        super().__init__(message)
+        self.returncode = int(returncode)
+
+
+def generate_run_id() -> str:
+    """Generate a unique identifier for a single end-to-end pipeline execution."""
+    return str(uuid.uuid4())
+
+
+def _validate_final_mode(mode: str) -> None:
+    """Enforce final mode and disallow silent baseline fallback."""
+    if mode != "final":
+        raise ValueError(
+            f"run.py requires mode='final', got {mode!r}; baseline mode is not permitted."
+        )
+
+
+def resolve_data_dir(data_dir: str | Path | None = None) -> Path:
+    """Locate the competition data directory across --data-dir, R4_DATA, data/, and pack/data/."""
+    if data_dir is not None:
+        explicit = Path(data_dir)
+        if not explicit.is_dir():
+            raise FileNotFoundError(f"Specified data directory does not exist: {explicit}")
+        missing = [name for name in REQUIRED_DATA_FILES if not (explicit / name).is_file()]
+        if missing:
+            raise FileNotFoundError(
+                f"Data directory {explicit} is missing required file(s): {missing}"
+            )
+        return explicit
+
+    candidates: list[Path] = []
+    env_dir = os.environ.get("R4_DATA")
+    if env_dir:
+        candidates.append(Path(env_dir))
+    candidates.extend([ROOT / "data", ROOT / "pack" / "data"])
+
+    diagnostics: list[str] = []
+    for candidate in candidates:
+        missing = [name for name in REQUIRED_DATA_FILES if not (candidate / name).is_file()]
+        if not missing:
+            return candidate
+        diagnostics.append(f"{candidate} (missing: {missing})")
+
+    raise FileNotFoundError(
+        "Could not locate complete competition dataset. Searched: " + "; ".join(diagnostics)
+    )
+
+
+def resolve_data_paths(data_dir: str | Path | None = None) -> dict[str, Path]:
+    """Resolve explicit input CSV paths inside the selected competition data directory."""
+    base = resolve_data_dir(data_dir)
+    return {
+        "data_dir": base,
+        "sku_attributes_history": base / "sku_attributes_history.csv",
+        "weekly_sales_history": base / "weekly_sales_history.csv",
+        "holiday_calendar": base / "holiday_calendar.csv",
+        "new_skus": base / "new_skus.csv",
+    }
+
+
+def load_raw_history_attrs(attrs_path: str | Path) -> pd.DataFrame:
+    """Load the full unfiltered historical SKU attribute table (including pre-2023-07-03 SKUs and launch_date)."""
+    path = Path(attrs_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Required historical attributes file not found: {path}")
+
+    try:
+        raw = pd.read_csv(path)
+    except (pd.errors.EmptyDataError, pd.errors.ParserError, UnicodeDecodeError, OSError) as exc:
+        raise ValueError(f"Malformed sku_attributes_history.csv at {path}: {exc}") from exc
+
+    if raw.empty:
+        raise ValueError(f"sku_attributes_history.csv at {path} contains no rows")
+
+    required_cols = [*data_mod.ATTR_COLS, "launch_date"]
+    missing = [col for col in required_cols if col not in raw.columns]
+    if missing:
+        raise ValueError(
+            f"sku_attributes_history.csv at {path} is missing required column(s): {missing}"
+        )
+
+    out = raw.copy()
+    sku_series = out["sku_id"].astype(str).str.strip()
+    if out["sku_id"].isna().any() or sku_series.isin(["", "nan", "None"]).any():
+        raise ValueError(f"sku_attributes_history.csv at {path} contains blank or missing sku_id values")
+    if sku_series.duplicated().any():
+        dups = sku_series[sku_series.duplicated()].unique().tolist()[:5]
+        raise ValueError(
+            f"sku_attributes_history.csv at {path} contains duplicate sku_id values, e.g. {dups}"
+        )
+    out["sku_id"] = sku_series
+    return out
+
+
+def save_calibration_report(report: dict, output_path: str | Path) -> Path:
+    """Validate provenance metadata and serialize calibration_report() output to JSON."""
+    predict_mod.validate_artifact_metadata(report, "calibration artifact")
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    serialized = json.dumps(report, indent=2, allow_nan=False)
+    out.write_text(serialized + "\n", encoding="utf-8")
+    return out
+
+
+def save_model_bundle(
+    model_bundle: dict,
+    output_path: str | Path,
+    mode: str = MODE,
+) -> Path:
+    """Validate bundle structure/provenance metadata and serialize to joblib for predict.py."""
+    _validate_final_mode(mode)
+    predict_mod.validate_model_bundle(model_bundle, mode=mode, require_metadata=True)
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    joblib.dump(model_bundle, out)
+    return out
+
+
+def save_buy_ratios(artifact: dict, output_path: str | Path) -> Path:
+    """Validate and serialize the OOF buy-ratio artifact to joblib (Playbook 2.5 handoff to decision.py)."""
+    return predict_mod.save_buy_ratios(artifact, output_path)
+
+
+def _national_dev_actuals(dev_truth_path: str | Path) -> pd.DataFrame:
+    """Sum dev_truth.csv cluster rows to national weekly actuals per (sku_id, week_number)."""
+    path = Path(dev_truth_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"dev_truth.csv not found: {path}")
+    raw = pd.read_csv(path, dtype={"sku_id": str})
+    missing = [c for c in ("sku_id", "week_number", "actual_units") if c not in raw.columns]
+    if missing:
+        raise ValueError(f"dev_truth.csv at {path} is missing column(s): {missing}")
+    raw["sku_id"] = raw["sku_id"].astype(str).str.strip()
+    units = pd.to_numeric(raw["actual_units"], errors="coerce")
+    if units.isna().any() or (units < 0).any():
+        raise ValueError(f"dev_truth.csv at {path} has missing or negative actual_units")
+    raw["actual_units"] = units.astype(float)
+    national = raw.groupby(["sku_id", "week_number"], as_index=False)["actual_units"].sum()
+    counts = national.groupby("sku_id")["week_number"].apply(lambda w: sorted(int(x) for x in w))
+    bad = [sku for sku, weeks in counts.items() if weeks != list(range(1, HORIZON + 1))]
+    if bad:
+        raise ValueError(f"dev_truth.csv SKUs without exactly weeks 1..{HORIZON}: {bad[:5]}")
+    return national
+
+
+def _buy_rule_outcome(actual_total: np.ndarray, buy: np.ndarray) -> dict:
+    """Service level and Playbook stockout/overstock cost of a per-SKU buy quantity."""
+    short = np.clip(actual_total - buy, 0.0, None)
+    over = np.clip(buy - actual_total, 0.0, None)
+    return {
+        "total_buy": float(buy.sum()),
+        "share_actual_le_buy": float(np.mean(actual_total <= buy)),
+        "stockout_units": float(short.sum()),
+        "overstock_units": float(over.sum()),
+        "cost_inr": float(CU * short.sum() + CO * over.sum()),
+    }
+
+
+def run_dev_holdout(
+    paths: dict[str, Path],
+    raw_history_attrs: pd.DataFrame,
+    eligible_attrs: pd.DataFrame,
+    eligible_curves: pd.DataFrame,
+    dev_truth_path: str | Path | None = None,
+    train_cutoff: str = TRAIN_CUTOFF,
+    n_splits: int = CV_FOLDS,
+    k: int = K_NEIGHBOURS,
+    percentile: float = CONF_PERCENTILE,
+    target_coverage: float = TARGET_COVERAGE,
+    mode: str = MODE,
+    use_confidence_fallback: bool = False,
+) -> dict:
+    """Honest before/after comparison on dev_truth SKUs the model never saw.
+
+    Trains on eligible SKUs launched before ``train_cutoff`` and not in dev_truth, fits q on
+    their OOF rows, predicts the dev SKUs and scores uncalibrated vs calibrated bands. It is a
+    diagnostic only: it never touches the submission artifacts.
+    """
+    _validate_final_mode(mode)
+    truth_path = Path(dev_truth_path) if dev_truth_path is not None else paths["data_dir"] / "dev_truth.csv"
+    dev_actuals = _national_dev_actuals(truth_path)
+    dev_ids = set(dev_actuals["sku_id"].unique())
+
+    missing_attrs = sorted(dev_ids - set(raw_history_attrs["sku_id"]))
+    if missing_attrs:
+        raise ValueError(f"dev_truth SKUs missing from sku_attributes_history.csv: {missing_attrs[:5]}")
+
+    cutoff = pd.Timestamp(train_cutoff)
+    launch = pd.to_datetime(raw_history_attrs["launch_date"], errors="coerce")
+    if launch.isna().any():
+        raise ValueError("sku_attributes_history.csv has unparseable launch_date values")
+    known_before = raw_history_attrs[
+        (launch < cutoff).to_numpy() & ~raw_history_attrs["sku_id"].isin(dev_ids).to_numpy()
+    ]
+    allowed_ids = set(known_before["sku_id"])
+
+    elig_ids = eligible_attrs["sku_id"].astype(str).str.strip()
+    train_attrs = eligible_attrs[elig_ids.isin(allowed_ids)].reset_index(drop=True)
+    curve_ids = eligible_curves["sku_id"].astype(str).str.strip()
+    train_curves = eligible_curves[curve_ids.isin(allowed_ids)].reset_index(drop=True)
+    if train_attrs.empty:
+        raise ValueError("No eligible training SKUs remain for the dev holdout")
+
+    oof_dev = model_mod.oof_predictions(
+        train_attrs,
+        train_curves,
+        n_splits=n_splits,
+        k=k,
+        percentile=percentile,
+        mode=mode,
+        use_confidence_fallback=use_confidence_fallback,
+    )
+    bundle = model_mod.fit_full_model(
+        train_attrs,
+        train_curves,
+        full_history_attrs=known_before.reset_index(drop=True),
+        k=k,
+        percentile=percentile,
+        mode=mode,
+    )
+    q = calibrate.fit_offset(oof_dev, target_coverage=target_coverage)
+
+    dev_skus = raw_history_attrs[raw_history_attrs["sku_id"].isin(dev_ids)][
+        predict_mod.REQUIRED_NEW_SKU_ATTRS
+    ].reset_index(drop=True)
+    _, details = predict_mod.predict_with_details(
+        dev_skus,
+        bundle,
+        q,
+        k=k,
+        mode=mode,
+        use_confidence_fallback=use_confidence_fallback,
+    )
+    holdout_df = details[["sku_id", "week_number"]].copy()
+    holdout_df["p10"] = details["uncalibrated_p10"].to_numpy(dtype=float)
+    holdout_df["p50"] = details["uncalibrated_p50"].to_numpy(dtype=float)
+    holdout_df["p90"] = details["uncalibrated_p90"].to_numpy(dtype=float)
+    holdout_df = holdout_df.merge(
+        dev_actuals, on=["sku_id", "week_number"], how="left", validate="one_to_one"
+    )
+    if holdout_df["actual_units"].isna().any():
+        raise ValueError("dev holdout predictions could not be matched to dev_truth actuals")
+
+    report = calibrate.calibration_report(
+        oof_dev,
+        target_coverage=target_coverage,
+        alpha=ALPHA,
+        holdout_df=holdout_df,
+    )
+
+    # Buy-ratio rule on the same holdout: buy = training OOF 5/7 ratio quantile x predicted 8-week total.
+    train_ratio = calibrate.buy_ratio_report(oof_dev)
+    totals = holdout_df.groupby("sku_id", sort=True).agg(
+        actual_total=("actual_units", "sum"), predicted_total=("p50", "sum")
+    )
+    actual_total = totals["actual_total"].to_numpy(dtype=float)
+    pred_total = totals["predicted_total"].to_numpy(dtype=float)
+    ratio_buy = train_ratio["buy_ratio_quantile"] * pred_total
+
+    return {
+        "scope": "dev_holdout_trained_before_cutoff",
+        "train_cutoff": str(cutoff.date()),
+        "dev_truth_path": str(truth_path),
+        "n_train_skus": int(train_attrs["sku_id"].nunique()),
+        "n_dev_skus": int(len(dev_ids)),
+        "q": report["q"],
+        "train_oof_before": report["before"],
+        "train_oof_after_in_sample": report["after"],
+        "holdout_before": report["holdout_before"],
+        "holdout_after": report["holdout_after"],
+        "buy_ratio": {
+            "train_rank_k": train_ratio["rank_k"],
+            "train_quantile": train_ratio["buy_ratio_quantile"],
+            "ratio_rule": _buy_rule_outcome(actual_total, ratio_buy),
+            "p50_rule": _buy_rule_outcome(actual_total, pred_total),
+        },
+    }
+
+
+def save_dev_holdout_report(report: dict, output_path: str | Path) -> Path:
+    """Serialize the dev holdout comparison to strict JSON."""
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    return out
+
+
+def resolve_evaluate_script(
+    evaluate_script: str | Path | None = None,
+    data_dir: str | Path | None = None,
+) -> Path:
+    """Resolve official evaluator path, checking sibling directory of data_dir if default pack/evaluate.py is absent."""
+    if evaluate_script is not None:
+        return Path(evaluate_script)
+
+    default_path = Path(validate_sub_mod.EVALUATE_SCRIPT)
+    if default_path.is_file():
+        return default_path
+
+    if data_dir is not None:
+        sibling = Path(data_dir).resolve().parent / "evaluate.py"
+        if sibling.is_file():
+            return sibling
+
+    return default_path
+
+
+def validate_saved_submission(
+    submission_path: str | Path,
+    expected_skus: int | None = predict_mod.EXPECTED_EVAL_SKUS,
+    evaluate_script: str | Path | None = None,
+    require_official_check: bool = False,
+) -> dict:
+    """Validate submission CSV using repo schema validators and official pack/evaluate.py --check-only if present."""
+    sub_path = Path(submission_path)
+    if not sub_path.is_file():
+        raise FileNotFoundError(f"Submission CSV was not written to {sub_path}")
+
+    sub_df = pd.read_csv(sub_path, dtype={"sku_id": str})
+    validated_pred = predict_mod.validate_predictions(sub_df, expected_skus=expected_skus)
+    validated_cmp = compare_models.validate_submission(sub_df)
+
+    eval_path = resolve_evaluate_script(evaluate_script)
+    if eval_path.is_file():
+        proc = subprocess.run(
+            [sys.executable, str(eval_path), "--submission", str(sub_path), "--check-only"],
+            capture_output=True,
+            text=True,
+        )
+        combined_output = "\n".join(
+            part for part in (proc.stdout.strip(), proc.stderr.strip()) if part
+        )
+        if proc.returncode != 0:
+            detail = f": {combined_output}" if combined_output else "."
+            raise OfficialCheckError(
+                f"Official check FAILED (exit code {proc.returncode}) for "
+                f"{eval_path} --submission {sub_path} --check-only{detail}",
+                returncode=proc.returncode,
+            )
+        official_status = "passed"
+        official_returncode: int | None = int(proc.returncode)
+    else:
+        if require_official_check:
+            raise FileNotFoundError(
+                f"Official check FAILED: Official evaluator script not found at {eval_path}; "
+                "cannot run --check-only validation."
+            )
+        official_status = "skipped_missing_pack_evaluate"
+        official_returncode = None
+        combined_output = ""
+
+    return {
+        "rows": int(len(validated_pred)),
+        "skus": int(validated_cmp["sku_id"].nunique()),
+        "official_check": official_status,
+        "official_returncode": official_returncode,
+        "official_output": combined_output,
+        "evaluate_script": str(eval_path),
+    }
+
+
+def _compute_uncertainty_summary(
+    new_skus_df: pd.DataFrame,
+    raw_history_attrs: pd.DataFrame,
+    sales_path: Path,
+    preds_df: pd.DataFrame,
+    k: int,
+) -> dict:
+    """Compute cold-start uncertainty scores using full raw history and predicted bands."""
+    raw_weekly_sales = pd.read_csv(sales_path)
+    scores_df, is_partial = uncertainty_mod.unsure_score(
+        new_skus_df=new_skus_df,
+        history_df=raw_history_attrs,
+        weekly_sales_df=raw_weekly_sales,
+        predictions_df=preds_df,
+        k=k,
+    )
+    scores_series = scores_df["unsure_score"]
+    return {
+        "n_scored_skus": int(len(scores_df)),
+        "is_partial": bool(is_partial),
+        "n_unseen": int((scores_df["unseen"] > 0).sum()),
+        "min_score": float(scores_series.min()),
+        "median_score": float(scores_series.median()),
+        "max_score": float(scores_series.max()),
+    }
+
+
+def run_pipeline(
+    data_dir: str | Path | None = None,
+    model_path: str | Path = predict_mod.DEFAULT_MODEL_PATH,
+    calibration_path: str | Path = predict_mod.DEFAULT_CALIBRATION_PATH,
+    submission_path: str | Path = predict_mod.DEFAULT_SUBMISSION_PATH,
+    buy_ratios_path: str | Path | None = None,
+    dev_holdout_path: str | Path | None = None,
+    dev_truth_path: str | Path | None = None,
+    n_splits: int = CV_FOLDS,
+    k: int = K_NEIGHBOURS,
+    percentile: float = CONF_PERCENTILE,
+    target_coverage: float = TARGET_COVERAGE,
+    mode: str = MODE,
+    use_confidence_fallback: bool = False,
+    expected_skus: int | None = predict_mod.EXPECTED_EVAL_SKUS,
+    evaluate_script: str | Path | None = None,
+    require_official_check: bool = False,
+    compute_uncertainty: bool = True,
+    verbose: bool = False,
+) -> dict:
+    """Execute end-to-end training, OOF conformal calibration, artifact persistence, and submission prediction.
+
+    Note: Never reads or uses dev_truth.csv in training, OOF calibration, or submission generation.
+    dev_truth.csv is read only when ``dev_holdout_path`` is given, for a separate diagnostic
+    model whose results are written to that JSON file and never reach the submission.
+    ``buy_ratios_path`` defaults to ``buy_ratios.joblib`` beside ``model_path`` so the three
+    artifacts of one run stay together.
+    """
+    _validate_final_mode(mode)
+    run_settings = predict_mod.build_artifact_settings(
+        mode=mode,
+        k=k,
+        percentile=percentile,
+        use_confidence_fallback=use_confidence_fallback,
+        target_coverage=target_coverage,
+    )
+    run_id = generate_run_id()
+    paths = resolve_data_paths(data_dir)
+
+    # 1. Load unfiltered full-history attributes (e.g. 1,200 SKUs) for encoder & uncertainty.
+    raw_history_attrs = load_raw_history_attrs(paths["sku_attributes_history"])
+
+    # 2. Build eligible training curves & attributes (~1,050 SKUs with complete 8-week curves >= MIN_LAUNCH_DATE).
+    eligible_curves, eligible_attrs = data_mod.build_training_table(
+        attrs_path=paths["sku_attributes_history"],
+        sales_path=paths["weekly_sales_history"],
+        calendar_path=paths["holiday_calendar"],
+        verbose=verbose,
+    )
+    if eligible_curves.empty or eligible_attrs.empty:
+        raise ValueError("data.build_training_table() produced an empty eligible history set")
+
+    raw_ids = set(raw_history_attrs["sku_id"].tolist())
+    eligible_ids = set(eligible_attrs["sku_id"].astype(str).str.strip().tolist())
+    if not eligible_ids.issubset(raw_ids):
+        raise ValueError("Eligible history SKUs must be a subset of full historical attributes")
+
+    # 3. Validate new evaluation SKUs early before model fitting (e.g. 150 SKUs).
+    new_skus_df = predict_mod.load_new_skus_table(paths["new_skus"])
+    new_skus_df = predict_mod.validate_new_skus_df(new_skus_df, expected_skus=expected_skus)
+
+    # 4. Leak-free SKU-grouped out-of-fold predictions on eligible training SKUs only.
+    oof_df = model_mod.oof_predictions(
+        eligible_attrs,
+        eligible_curves,
+        n_splits=n_splits,
+        k=k,
+        percentile=percentile,
+        mode=mode,
+        use_confidence_fallback=use_confidence_fallback,
+    )
+
+    # 5. Fit normalized CQR calibration on training OOF rows and persist calibration report.
+    cal_report = calibrate.calibration_report(
+        oof_df,
+        target_coverage=target_coverage,
+        alpha=ALPHA,
+    )
+    cal_artifact = {
+        **cal_report,
+        "run_id": run_id,
+        "settings": dict(run_settings),
+    }
+    saved_cal_path = save_calibration_report(cal_artifact, calibration_path)
+
+    # 5b. Per-SKU OOF buy ratios (Playbook 2.5): actual / max(predicted, 1) over 8 weeks, every SKU.
+    buy_ratio_tbl = calibrate.buy_ratio_table(oof_df, forecast_col="p50", min_denominator=1.0)
+    buy_ratio_artifact = predict_mod.build_buy_ratio_artifact(
+        buy_ratio_tbl, run_id=run_id, settings=run_settings, n_splits=n_splits
+    )
+    if buy_ratios_path is None:
+        buy_ratios_path = Path(model_path).parent / predict_mod.DEFAULT_BUY_RATIOS_PATH.name
+    saved_buy_ratios_path = save_buy_ratios(buy_ratio_artifact, buy_ratios_path)
+
+    # 6. Fit final full model (encoder on raw_history_attrs; analogue pool & GBDT on eligible SKUs).
+    model_bundle = model_mod.fit_full_model(
+        eligible_attrs,
+        eligible_curves,
+        full_history_attrs=raw_history_attrs,
+        k=k,
+        percentile=percentile,
+        mode=mode,
+    )
+    bundle_artifact = {
+        **model_bundle,
+        "run_id": run_id,
+        "settings": dict(run_settings),
+    }
+    saved_model_path = save_model_bundle(bundle_artifact, model_path, mode=mode)
+
+    # 6b. Reload all three saved artifacts and confirm they share one run_id and settings.
+    predict_mod.validate_artifact_set(
+        predict_mod.load_model_bundle(saved_model_path, mode=mode),
+        predict_mod.load_calibration_artifact(saved_cal_path, mode=mode),
+        predict_mod.load_buy_ratios(saved_buy_ratios_path, mode=mode),
+        mode=mode,
+    )
+
+    # 7. Reload saved artifacts via predict.py and generate calibrated submission CSV.
+    preds_df, saved_submission_path = predict_mod.predict_from_artifacts(
+        new_skus_path=paths["new_skus"],
+        model_path=saved_model_path,
+        calibration_path=saved_cal_path,
+        output_path=submission_path,
+        k=k,
+        mode=mode,
+        use_confidence_fallback=use_confidence_fallback,
+        expected_skus=expected_skus,
+    )
+
+    # 8. Validate written submission CSV cleanly (and official --check-only if available).
+    resolved_eval_script = resolve_evaluate_script(evaluate_script, data_dir=paths["data_dir"])
+    validation_summary = validate_saved_submission(
+        saved_submission_path,
+        expected_skus=expected_skus,
+        evaluate_script=resolved_eval_script,
+        require_official_check=require_official_check,
+    )
+
+    # 9. Compute optional uncertainty summary using full raw history + calibrated predictions.
+    uncertainty_summary = None
+    if compute_uncertainty:
+        uncertainty_summary = _compute_uncertainty_summary(
+            new_skus_df=new_skus_df,
+            raw_history_attrs=raw_history_attrs,
+            sales_path=paths["weekly_sales_history"],
+            preds_df=preds_df,
+            k=k,
+        )
+
+    # 10. Optional honest dev-holdout before/after comparison (separate model, diagnostic only).
+    dev_holdout = None
+    saved_dev_path = None
+    if dev_holdout_path is not None:
+        dev_holdout = run_dev_holdout(
+            paths,
+            raw_history_attrs,
+            eligible_attrs,
+            eligible_curves,
+            dev_truth_path=dev_truth_path,
+            n_splits=n_splits,
+            k=k,
+            percentile=percentile,
+            target_coverage=target_coverage,
+            mode=mode,
+            use_confidence_fallback=use_confidence_fallback,
+        )
+        dev_holdout["run_id"] = run_id
+        saved_dev_path = save_dev_holdout_report(dev_holdout, dev_holdout_path)
+
+    ref = buy_ratio_artifact["reference"]
+    artifacts = {
+        "model_bundle": str(saved_model_path),
+        "calibration": str(saved_cal_path),
+        "buy_ratios": str(saved_buy_ratios_path),
+        "submission": str(saved_submission_path),
+    }
+    if saved_dev_path is not None:
+        artifacts["dev_holdout"] = str(saved_dev_path)
+
+    return {
+        "run_id": run_id,
+        "settings": dict(run_settings),
+        "mode": mode,
+        "data_dir": str(paths["data_dir"]),
+        "artifacts": artifacts,
+        "buy_ratios": {
+            "n_skus": int(buy_ratio_artifact["n_skus"]),
+            "n_denominator_guarded": int(buy_ratio_artifact["n_denominator_guarded"]),
+            "critical_level": f"{ref['tau_num']}/{ref['tau_den']}",
+            "k": int(ref["k"]),
+            "global_quantile": float(ref["global_quantile"]),
+            "n_low_conf": int(ref["n_low_conf"]),
+            "low_conf_quantile": ref["low_conf_quantile"],
+        },
+        "dev_holdout": dev_holdout,
+        "counts": {
+            "full_history_skus": int(len(raw_history_attrs)),
+            "eligible_history_skus": int(len(bundle_artifact["pool"]["sku_ids"])),
+            "encoder_feature_dim": int(bundle_artifact["pool"]["features"].shape[1]),
+            "horizon_weeks": int(HORIZON),
+            "oof_rows": int(len(oof_df)),
+            "new_skus": int(len(new_skus_df)),
+            "submission_rows": int(len(preds_df)),
+        },
+        "calibration_report": cal_artifact,
+        "validation": validation_summary,
+        "uncertainty": uncertainty_summary,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entrypoint for executing the full RT-04 training, calibration, and submission pipeline."""
+    parser = argparse.ArgumentParser(
+        description=(
+            "Run end-to-end final-mode RT-04 training, OOF calibration, and submission generation. "
+            "Pass --require-official-check for final competition submissions."
+        )
+    )
+    parser.add_argument(
+        "--data-dir",
+        default=None,
+        help="Optional directory containing competition CSV files (default: R4_DATA -> data/ -> pack/data/).",
+    )
+    parser.add_argument(
+        "--model-out",
+        default=str(predict_mod.DEFAULT_MODEL_PATH),
+        help=f"Output path for fitted model bundle (default: {predict_mod.DEFAULT_MODEL_PATH}).",
+    )
+    parser.add_argument(
+        "--calibration-out",
+        default=str(predict_mod.DEFAULT_CALIBRATION_PATH),
+        help=f"Output path for calibration report JSON (default: {predict_mod.DEFAULT_CALIBRATION_PATH}).",
+    )
+    parser.add_argument(
+        "--buy-ratios-out",
+        default=None,
+        help="Output path for OOF buy-ratio artifact (default: buy_ratios.joblib beside --model-out).",
+    )
+    parser.add_argument(
+        "--dev-holdout-out",
+        default=None,
+        help=(
+            "Optional JSON path for an honest dev_truth before/after comparison. Trains a separate "
+            "model on SKUs launched before TRAIN_CUTOFF; the submission is unaffected."
+        ),
+    )
+    parser.add_argument(
+        "--dev-truth",
+        default=None,
+        help="Optional dev_truth.csv path for --dev-holdout-out (default: <data-dir>/dev_truth.csv).",
+    )
+    parser.add_argument(
+        "--output",
+        default=str(predict_mod.DEFAULT_SUBMISSION_PATH),
+        help=f"Output submission CSV path (default: {predict_mod.DEFAULT_SUBMISSION_PATH}).",
+    )
+    parser.add_argument(
+        "--expected-skus",
+        type=int,
+        default=predict_mod.EXPECTED_EVAL_SKUS,
+        help=f"Expected number of new evaluation SKUs (default: {predict_mod.EXPECTED_EVAL_SKUS}).",
+    )
+    parser.add_argument(
+        "--evaluate-script",
+        default=None,
+        help=(
+            "Optional path to organiser evaluate.py for --check-only "
+            f"(default: {DEFAULT_EVALUATE_SCRIPT} or sibling of resolved data directory)."
+        ),
+    )
+    parser.add_argument(
+        "--require-official-check",
+        action="store_true",
+        help="Require official evaluate.py --check-only to exist and pass (recommended for final submission).",
+    )
+    parser.add_argument(
+        "--skip-uncertainty",
+        action="store_true",
+        help="Skip computing post-prediction cold-start uncertainty diagnostics.",
+    )
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Print underlying data.build_training_table() summary output.",
+    )
+    parser.add_argument(
+        "--mode",
+        default=None,
+        help=f"Forecasting mode (default: config.MODE={MODE!r}; only 'final' is permitted).",
+    )
+    args = parser.parse_args(argv)
+    selected_mode = MODE if args.mode is None else args.mode
+
+    try:
+        summary = run_pipeline(
+            data_dir=args.data_dir,
+            model_path=args.model_out,
+            calibration_path=args.calibration_out,
+            submission_path=args.output,
+            buy_ratios_path=args.buy_ratios_out,
+            dev_holdout_path=args.dev_holdout_out,
+            dev_truth_path=args.dev_truth,
+            mode=selected_mode,
+            expected_skus=args.expected_skus,
+            evaluate_script=args.evaluate_script,
+            require_official_check=args.require_official_check,
+            compute_uncertainty=not args.skip_uncertainty,
+            verbose=args.verbose,
+        )
+    except (FileNotFoundError, ValueError, RuntimeError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+    counts = summary["counts"]
+    cal = summary["calibration_report"]
+    val = summary["validation"]
+    print(f"Run ID         : {summary['run_id']}")
+    print(f"Data directory : {summary['data_dir']}")
+    print(
+        f"SKUs           : full_history={counts['full_history_skus']}, "
+        f"eligible_pool={counts['eligible_history_skus']}, "
+        f"new_eval={counts['new_skus']}, "
+        f"features={counts['encoder_feature_dim']}"
+    )
+    print(
+        f"OOF Cal ({cal['method']}): q={cal['q']:.6f}, "
+        f"before_cov={cal['before']['coverage']:.3f}, "
+        f"in_sample_cov={cal['after']['coverage']:.3f}, "
+        f"wape={cal['after']['wape']:.4f}"
+    )
+    print(f"Model bundle   : {summary['artifacts']['model_bundle']}")
+    print(f"Calibration    : {summary['artifacts']['calibration']}")
+    br = summary["buy_ratios"]
+    print(
+        f"Buy ratios     : {summary['artifacts']['buy_ratios']} "
+        f"(n={br['n_skus']}, {br['critical_level']} quantile k={br['k']}: {br['global_quantile']:.4f}, "
+        f"guarded={br['n_denominator_guarded']})"
+    )
+    print(
+        f"Submission     : {summary['artifacts']['submission']} "
+        f"({val['rows']} rows, {val['skus']} SKUs)"
+    )
+    eval_label = val.get("evaluate_script", DEFAULT_EVALUATE_SCRIPT)
+    if val["official_check"] == "passed":
+        detail = f" — {val['official_output']}" if val.get("official_output") else ""
+        print(f"Official check : PASSED ({eval_label} --check-only){detail}")
+    else:
+        print(
+            f"Official check : SKIPPED (evaluator not found at {eval_label}; "
+            "pass --require-official-check to enforce official validation)"
+        )
+    if summary["dev_holdout"] is not None:
+        dh = summary["dev_holdout"]
+        hb, ha = dh["holdout_before"], dh["holdout_after"]
+
+        def _fmt(val: float | None) -> str:
+            return "n/a" if val is None else f"{val:.4f}"
+
+        print(
+            f"Dev holdout    : {summary['artifacts']['dev_holdout']} "
+            f"(train={dh['n_train_skus']}, dev={dh['n_dev_skus']}, q={dh['q']:.4f}; "
+            f"coverage {hb['coverage']:.3f} -> {ha['coverage']:.3f}, "
+            f"primary {_fmt(hb['primary_score'])} -> {_fmt(ha['primary_score'])})"
+        )
+    if summary["uncertainty"] is not None:
+        u = summary["uncertainty"]
+        print(
+            f"Uncertainty    : min={u['min_score']:.2f}, median={u['median_score']:.2f}, "
+            f"max={u['max_score']:.2f}, unseen={u['n_unseen']}/{u['n_scored_skus']}"
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

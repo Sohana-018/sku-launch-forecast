@@ -1,0 +1,1182 @@
+"""Final-mode batch prediction pipeline for new launch SKUs."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+
+import joblib
+import numpy as np
+import pandas as pd
+
+import calibrate
+from config import CONF_PERCENTILE, HORIZON, K_NEIGHBOURS, MODE, QUANTILES, TARGET_COVERAGE
+import data as data_mod
+import model as model_mod
+
+ROOT = Path(__file__).resolve().parent
+DEFAULT_ARTIFACTS_DIR = ROOT / "artifacts"
+DEFAULT_MODEL_PATH = DEFAULT_ARTIFACTS_DIR / "model_bundle.joblib"
+DEFAULT_CALIBRATION_PATH = DEFAULT_ARTIFACTS_DIR / "calibration.json"
+DEFAULT_BUY_RATIOS_PATH = DEFAULT_ARTIFACTS_DIR / "buy_ratios.joblib"
+DEFAULT_SUBMISSION_PATH = ROOT / "submission" / "R4_predictions.csv"
+
+BUY_RATIO_ARTIFACT_TYPE = "buy_ratios"
+BUY_RATIO_SCHEMA_VERSION = 1
+BUY_RATIO_METHOD = "oof_8week_total_ratio"
+BUY_RATIO_QUANTILE_RULE = "order_statistic_ceil_n_tau_exact"
+BUY_RATIO_ARRAY_KEYS = (
+    "sku_ids",
+    "fold",
+    "actual_total",
+    "predicted_total",
+    "ratio",
+    "is_low_conf",
+    "has_unseen",
+)
+
+EXPECTED_EVAL_SKUS = 150
+EXPECTED_CALIBRATION_METHOD = "cqr_normalized_median"
+REQUIRED_ARTIFACT_SETTINGS_KEYS = (
+    "mode",
+    "k",
+    "percentile",
+    "use_confidence_fallback",
+    "target_coverage",
+)
+SUBMISSION_COLUMNS = ["sku_id", "week_number", "p10", "p50", "p90"]
+REQUIRED_NEW_SKU_ATTRS = [
+    "sku_id",
+    "category",
+    "sub_category",
+    "colour",
+    "material",
+    "price_inr",
+    "price_band",
+    "brand_tier",
+    "launch_month",
+    "marketing_spend_flag",
+]
+REQUIRED_NUMERIC_ATTRS = ("price_inr", "launch_month", "marketing_spend_flag")
+REQUIRED_CATEGORICAL_ATTRS = ("category", "sub_category", "price_band", "brand_tier")
+ENCODER_VOCAB_KEYS = (
+    "category",
+    "sub_category",
+    "price_band",
+    "brand_tier",
+    "colour",
+    "material",
+)
+
+
+def _validate_final_mode(mode: str) -> None:
+    """Enforce final mode and disallow silent fallback to baseline mode."""
+    if mode != "final":
+        raise ValueError(
+            f"predict.py requires mode='final', got {mode!r}; baseline predictions cannot be substituted."
+        )
+
+
+def resolve_new_skus_path(new_skus_path: str | Path | None = None) -> Path:
+    """Locate new_skus.csv or raise a clear FileNotFoundError."""
+    if new_skus_path is not None:
+        p = Path(new_skus_path)
+        if not p.exists():
+            raise FileNotFoundError(f"Required evaluation input file not found: {p}")
+        return p
+
+    candidates: list[Path] = []
+    env_dir = os.environ.get("R4_DATA")
+    if env_dir:
+        candidates.append(Path(env_dir) / "new_skus.csv")
+    candidates.extend([
+        ROOT / "data" / "new_skus.csv",
+        ROOT / "pack" / "data" / "new_skus.csv",
+    ])
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+
+    searched = ", ".join(str(c) for c in candidates)
+    raise FileNotFoundError(
+        f"Missing required new_skus.csv input file. Searched: {searched}"
+    )
+
+
+def _is_numeric_literal(text: str) -> bool:
+    """Return True if a trimmed string parses as a number (including nan/inf)."""
+    try:
+        float(text)
+        return True
+    except ValueError:
+        return False
+
+
+def _validate_colour_column(series: pd.Series, source: str) -> None:
+    """Reject missing, empty, boolean, or numeric colour entries."""
+    if pd.api.types.is_bool_dtype(series) or pd.api.types.is_numeric_dtype(series):
+        raise ValueError(
+            f"{source} column 'colour' must contain string colour names, got dtype {series.dtype}."
+        )
+    for raw in series:
+        if pd.isna(raw) or isinstance(raw, (bool, int, float, np.number, np.bool_)):
+            raise ValueError(
+                f"{source} column 'colour' contains missing or non-string values."
+            )
+        text = str(raw).strip()
+        if not text or text.lower() in {"nan", "none", "null"} or _is_numeric_literal(text):
+            raise ValueError(
+                f"{source} column 'colour' contains invalid colour value {raw!r}."
+            )
+
+
+def load_new_skus_table(new_skus_path: str | Path | None = None) -> pd.DataFrame:
+    """Load, validate, and clean new_skus.csv using data.load_new_skus()."""
+    resolved = resolve_new_skus_path(new_skus_path)
+    if not resolved.is_file():
+        raise ValueError(f"New SKUs input path is not a file: {resolved}")
+
+    try:
+        raw_df = pd.read_csv(resolved)
+    except (
+        pd.errors.EmptyDataError,
+        pd.errors.ParserError,
+        UnicodeDecodeError,
+        OSError,
+    ) as exc:
+        raise ValueError(f"Malformed new SKUs CSV at {resolved}: {exc}") from exc
+
+    if raw_df.empty:
+        raise ValueError(f"New SKUs CSV at {resolved} contains no data rows.")
+
+    required_cols = list(getattr(data_mod, "ATTR_COLS", REQUIRED_NEW_SKU_ATTRS))
+    missing_cols = [col for col in required_cols if col not in raw_df.columns]
+    if missing_cols:
+        raise ValueError(
+            f"New SKUs CSV at {resolved} is missing required column(s): {missing_cols}"
+        )
+
+    _validate_colour_column(raw_df["colour"], f"New SKUs CSV at {resolved}")
+
+    try:
+        cleaned = data_mod.load_new_skus(resolved)
+    except (
+        KeyError,
+        AttributeError,
+        pd.errors.EmptyDataError,
+        pd.errors.ParserError,
+        UnicodeDecodeError,
+        ValueError,
+        TypeError,
+    ) as exc:
+        raise ValueError(f"Failed to load new SKUs CSV at {resolved}: {exc}") from exc
+
+    return validate_new_skus_df(cleaned, expected_skus=None)
+
+
+def _validate_run_id(run_id: object, source: str) -> str:
+    """Validate that artifact provenance run_id is a non-empty string."""
+    if not isinstance(run_id, str) or not run_id.strip():
+        raise ValueError(f"{source} must contain a non-empty string 'run_id'.")
+    return run_id.strip()
+
+
+def validate_artifact_settings(settings: object, source: str = "artifact") -> dict:
+    """Validate required model/calibration provenance settings dictionary."""
+    if not isinstance(settings, dict):
+        raise ValueError(f"{source} 'settings' must be a dictionary.")
+
+    missing = [k for k in REQUIRED_ARTIFACT_SETTINGS_KEYS if k not in settings]
+    if missing:
+        raise ValueError(f"{source} 'settings' is missing required key(s): {missing}")
+
+    mode_val = settings["mode"]
+    if not isinstance(mode_val, str):
+        raise ValueError(f"{source} settings['mode'] must be a string, got {mode_val!r}")
+    _validate_final_mode(mode_val)
+
+    raw_k = settings["k"]
+    if isinstance(raw_k, (bool, np.bool_)) or not isinstance(raw_k, (int, np.integer)) or int(raw_k) < 1:
+        raise ValueError(f"{source} settings['k'] must be a positive integer, got {raw_k!r}")
+    k_val = int(raw_k)
+
+    pct_val = _validate_finite_scalar(settings["percentile"], f"{source} settings['percentile']")
+    if not (0.0 <= pct_val <= 100.0):
+        raise ValueError(
+            f"{source} settings['percentile'] must be in [0, 100], got {pct_val!r}"
+        )
+
+    raw_fb = settings["use_confidence_fallback"]
+    if not isinstance(raw_fb, (bool, np.bool_)):
+        raise ValueError(
+            f"{source} settings['use_confidence_fallback'] must be a boolean, got {raw_fb!r}"
+        )
+    fb_val = bool(raw_fb)
+
+    cov_val = _validate_finite_scalar(
+        settings["target_coverage"], f"{source} settings['target_coverage']"
+    )
+    if not (0.0 < cov_val < 1.0):
+        raise ValueError(
+            f"{source} settings['target_coverage'] must be in (0, 1), got {cov_val!r}"
+        )
+
+    return {
+        "mode": mode_val,
+        "k": k_val,
+        "percentile": pct_val,
+        "use_confidence_fallback": fb_val,
+        "target_coverage": cov_val,
+    }
+
+
+def build_artifact_settings(
+    mode: str = MODE,
+    k: int = K_NEIGHBOURS,
+    percentile: float = CONF_PERCENTILE,
+    use_confidence_fallback: bool = False,
+    target_coverage: float = TARGET_COVERAGE,
+) -> dict:
+    """Build and validate canonical provenance settings stored across paired artifacts."""
+    return validate_artifact_settings(
+        {
+            "mode": mode,
+            "k": k,
+            "percentile": percentile,
+            "use_confidence_fallback": use_confidence_fallback,
+            "target_coverage": target_coverage,
+        },
+        source="pipeline configuration",
+    )
+
+
+def validate_artifact_metadata(
+    artifact: dict,
+    source: str = "artifact",
+    expected_mode: str | None = None,
+) -> tuple[str, dict]:
+    """Validate artifact run_id and settings provenance fields."""
+    if not isinstance(artifact, dict):
+        raise ValueError(f"{source} must be a dictionary.")
+
+    missing = [key for key in ("run_id", "settings") if key not in artifact]
+    if missing:
+        raise ValueError(
+            f"{source} is missing required provenance metadata field(s): {missing}. "
+            "Regenerate both artifacts via run.py."
+        )
+
+    run_id = _validate_run_id(artifact["run_id"], source)
+    settings = validate_artifact_settings(artifact["settings"], source=source)
+
+    if expected_mode is not None and settings["mode"] != expected_mode:
+        raise ValueError(
+            f"{source} settings['mode']={settings['mode']!r} is incompatible with expected {expected_mode!r}."
+        )
+
+    if "target_coverage" in artifact and artifact["target_coverage"] is not None:
+        top_cov = _validate_finite_scalar(artifact["target_coverage"], f"{source}['target_coverage']")
+        if not np.isclose(top_cov, settings["target_coverage"], rtol=0.0, atol=1e-12):
+            raise ValueError(
+                f"{source} has conflicting top-level target_coverage ({top_cov}) and "
+                f"settings['target_coverage'] ({settings['target_coverage']})."
+            )
+
+    return run_id, settings
+
+
+def validate_artifact_pair(
+    model_bundle: dict,
+    calibration_artifact: dict,
+    mode: str = MODE,
+    k: int | None = None,
+    use_confidence_fallback: bool | None = None,
+    percentile: float | None = None,
+    target_coverage: float | None = None,
+) -> tuple[str, dict]:
+    """Ensure model_bundle and calibration artifact share run_id, settings, and compatible inference config."""
+    _validate_final_mode(mode)
+    bundle_run_id, bundle_settings = validate_artifact_metadata(
+        model_bundle, "model_bundle", expected_mode=mode
+    )
+    cal_run_id, cal_settings = validate_artifact_metadata(
+        calibration_artifact, "calibration artifact", expected_mode=mode
+    )
+
+    if bundle_run_id != cal_run_id:
+        raise ValueError(
+            f"Artifact run_id mismatch: model_bundle has {bundle_run_id!r}, "
+            f"calibration artifact has {cal_run_id!r}. Refusing to pair artifacts from different runs."
+        )
+
+    mismatches: list[str] = []
+    for key in ("mode", "k", "use_confidence_fallback"):
+        if bundle_settings[key] != cal_settings[key]:
+            mismatches.append(f"{key}: model_bundle={bundle_settings[key]!r} vs calibration={cal_settings[key]!r}")
+    for key in ("percentile", "target_coverage"):
+        if not np.isclose(bundle_settings[key], cal_settings[key], rtol=0.0, atol=1e-12):
+            mismatches.append(f"{key}: model_bundle={bundle_settings[key]!r} vs calibration={cal_settings[key]!r}")
+    if mismatches:
+        raise ValueError(
+            "Incompatible settings between model_bundle and calibration artifact: "
+            + "; ".join(mismatches)
+        )
+
+    if k is not None and int(k) != bundle_settings["k"]:
+        raise ValueError(
+            f"Incompatible prediction setting 'k': artifacts were built with k={bundle_settings['k']}, "
+            f"got k={k}."
+        )
+    if use_confidence_fallback is not None and bool(use_confidence_fallback) != bundle_settings["use_confidence_fallback"]:
+        raise ValueError(
+            "Incompatible prediction setting 'use_confidence_fallback': artifacts were calibrated with "
+            f"{bundle_settings['use_confidence_fallback']!r}, got {bool(use_confidence_fallback)!r}."
+        )
+    if percentile is not None and not np.isclose(float(percentile), bundle_settings["percentile"], rtol=0.0, atol=1e-12):
+        raise ValueError(
+            f"Incompatible setting 'percentile': artifacts require {bundle_settings['percentile']}, got {percentile}."
+        )
+    if target_coverage is not None and not np.isclose(
+        float(target_coverage), bundle_settings["target_coverage"], rtol=0.0, atol=1e-12
+    ):
+        raise ValueError(
+            f"Incompatible setting 'target_coverage': artifacts require {bundle_settings['target_coverage']}, "
+            f"got {target_coverage}."
+        )
+
+    return bundle_run_id, bundle_settings
+
+
+def _buy_ratio_reference(ratio: np.ndarray, is_low_conf: np.ndarray) -> dict:
+    """Recompute the critical-ratio reference quantiles (global and low-confidence subset)."""
+    level = calibrate.critical_level()
+    n = int(len(ratio))
+    low = ratio[is_low_conf]
+    n_low = int(len(low))
+    return {
+        "cu": float(calibrate.CU),
+        "co": float(calibrate.CO),
+        "tau_num": int(level.numerator),
+        "tau_den": int(level.denominator),
+        "k": int(calibrate.ratio_rank(n, level)),
+        "global_quantile": float(calibrate.buy_ratio_quantile(ratio)),
+        "n_low_conf": n_low,
+        "low_conf_k": int(calibrate.ratio_rank(n_low, level)) if n_low > 0 else None,
+        "low_conf_quantile": float(calibrate.buy_ratio_quantile(low)) if n_low > 0 else None,
+    }
+
+
+def build_buy_ratio_artifact(
+    table: pd.DataFrame,
+    run_id: str,
+    settings: dict,
+    n_splits: int,
+) -> dict:
+    """Build the buy_ratios.joblib payload from calibrate.buy_ratio_table() output.
+
+    Stores every SKU's OOF 8-week actual/predicted totals and ratio (Playbook 2.5) plus the
+    exact 5/7 order-statistic reference quantiles. It does not choose a buy rule: that stays
+    with decision.py.
+    """
+    if not isinstance(table, pd.DataFrame) or table.empty:
+        raise ValueError("buy-ratio table must be a non-empty DataFrame")
+    missing = [c for c in calibrate.BUY_RATIO_COLUMNS if c not in table.columns]
+    if missing:
+        raise ValueError(f"buy-ratio table is missing column(s): {missing}")
+    agg = dict(table.attrs.get("aggregation", {}))
+
+    ratio = table["ratio"].to_numpy(dtype=float).copy()
+    is_low_conf = table["is_low_conf"].to_numpy(dtype=bool).copy()
+    artifact = {
+        "artifact_type": BUY_RATIO_ARTIFACT_TYPE,
+        "schema_version": BUY_RATIO_SCHEMA_VERSION,
+        "run_id": _validate_run_id(run_id, "buy-ratio artifact"),
+        "settings": validate_artifact_settings(dict(settings), source="buy-ratio artifact"),
+        "method": BUY_RATIO_METHOD,
+        "forecast_column": str(agg.get("forecast_col", "p50")),
+        "min_denominator": float(agg.get("min_denominator", 1.0)),
+        "quantile_rule": BUY_RATIO_QUANTILE_RULE,
+        "horizon": int(HORIZON),
+        "n_splits": int(n_splits),
+        "n_skus": int(len(table)),
+        "n_denominator_guarded": int(agg.get("n_denominator_guarded", 0)),
+        "sku_ids": np.asarray(table["sku_id"].astype(str).tolist(), dtype=object),
+        "fold": table["fold"].to_numpy(dtype=np.int64).copy(),
+        "actual_total": table["actual_total"].to_numpy(dtype=float).copy(),
+        "predicted_total": table["predicted_total"].to_numpy(dtype=float).copy(),
+        "ratio": ratio,
+        "is_low_conf": is_low_conf,
+        "has_unseen": table["has_unseen"].to_numpy(dtype=bool).copy(),
+        "reference": _buy_ratio_reference(ratio, is_low_conf),
+        # Team decision T1 (how low-confidence SKUs use the ratios) is not made here.
+        "low_conf_rule": None,
+    }
+    validate_buy_ratio_artifact(artifact, source="buy-ratio artifact")
+    return artifact
+
+
+def validate_buy_ratio_artifact(
+    artifact: dict,
+    source: str = "buy-ratio artifact",
+    expected_mode: str | None = None,
+) -> tuple[str, dict]:
+    """Validate buy_ratios.joblib content, recomputing ratios and reference quantiles."""
+    if not isinstance(artifact, dict):
+        raise ValueError(f"{source} must be a dictionary.")
+    if artifact.get("artifact_type") != BUY_RATIO_ARTIFACT_TYPE:
+        raise ValueError(
+            f"{source} has artifact_type {artifact.get('artifact_type')!r}; expected {BUY_RATIO_ARTIFACT_TYPE!r}."
+        )
+    if artifact.get("schema_version") != BUY_RATIO_SCHEMA_VERSION:
+        raise ValueError(
+            f"{source} has schema_version {artifact.get('schema_version')!r}; expected {BUY_RATIO_SCHEMA_VERSION}."
+        )
+    run_id, settings = validate_artifact_metadata(artifact, source, expected_mode=expected_mode)
+
+    if artifact.get("method") != BUY_RATIO_METHOD:
+        raise ValueError(f"{source} has method {artifact.get('method')!r}; expected {BUY_RATIO_METHOD!r}.")
+    if artifact.get("quantile_rule") != BUY_RATIO_QUANTILE_RULE:
+        raise ValueError(f"{source} has unexpected quantile_rule {artifact.get('quantile_rule')!r}.")
+    if artifact.get("forecast_column") != "p50":
+        raise ValueError(f"{source} forecast_column must be 'p50', got {artifact.get('forecast_column')!r}.")
+    if artifact.get("horizon") != HORIZON:
+        raise ValueError(f"{source} horizon must be {HORIZON}, got {artifact.get('horizon')!r}.")
+    min_denom = _validate_finite_scalar(artifact.get("min_denominator"), f"{source} min_denominator")
+    if min_denom <= 0.0:
+        raise ValueError(f"{source} min_denominator must be positive, got {min_denom!r}.")
+
+    n_skus = artifact.get("n_skus")
+    if isinstance(n_skus, (bool, np.bool_)) or not isinstance(n_skus, (int, np.integer)) or int(n_skus) < 1:
+        raise ValueError(f"{source} n_skus must be a positive integer, got {n_skus!r}.")
+    n_skus = int(n_skus)
+
+    arrays: dict[str, np.ndarray] = {}
+    for key in BUY_RATIO_ARRAY_KEYS:
+        if key not in artifact:
+            raise ValueError(f"{source} is missing array {key!r}.")
+        arr = np.asarray(artifact[key])
+        if arr.ndim != 1 or len(arr) != n_skus:
+            raise ValueError(f"{source} array {key!r} must be 1-D with length n_skus={n_skus}.")
+        arrays[key] = arr
+
+    sku_ids = [str(s) for s in arrays["sku_ids"]]
+    if any(not s.strip() for s in sku_ids):
+        raise ValueError(f"{source} contains blank sku_ids.")
+    if len(set(sku_ids)) != n_skus:
+        raise ValueError(f"{source} contains duplicate sku_ids.")
+
+    for key in ("is_low_conf", "has_unseen"):
+        if arrays[key].dtype != bool:
+            raise ValueError(f"{source} array {key!r} must be boolean.")
+    if not np.issubdtype(arrays["fold"].dtype, np.integer) or (arrays["fold"] < 0).any():
+        raise ValueError(f"{source} fold array must hold non-negative integers.")
+
+    numeric: dict[str, np.ndarray] = {}
+    for key in ("actual_total", "predicted_total", "ratio"):
+        try:
+            vals = arrays[key].astype(float)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{source} array {key!r} must be numeric.") from exc
+        if not np.isfinite(vals).all():
+            raise ValueError(f"{source} array {key!r} contains non-finite values.")
+        if (vals < 0.0).any():
+            raise ValueError(f"{source} array {key!r} contains negative values.")
+        numeric[key] = vals
+
+    expected_ratio = numeric["actual_total"] / np.maximum(numeric["predicted_total"], min_denom)
+    if not np.allclose(numeric["ratio"], expected_ratio, rtol=1e-12, atol=1e-12):
+        raise ValueError(
+            f"{source} ratio array does not equal actual_total / max(predicted_total, {min_denom})."
+        )
+
+    stored_ref = artifact.get("reference")
+    if not isinstance(stored_ref, dict):
+        raise ValueError(f"{source} is missing the 'reference' dictionary.")
+    expected_ref = _buy_ratio_reference(numeric["ratio"], arrays["is_low_conf"])
+    for key, expected in expected_ref.items():
+        got = stored_ref.get(key)
+        if expected is None or isinstance(expected, int):
+            ok = got == expected
+        else:
+            ok = got is not None and np.isclose(float(got), expected, rtol=0.0, atol=1e-12)
+        if not ok:
+            raise ValueError(
+                f"{source} reference[{key!r}]={got!r} does not match recomputed value {expected!r}."
+            )
+
+    return run_id, settings
+
+
+def save_buy_ratios(artifact: dict, path: str | Path = DEFAULT_BUY_RATIOS_PATH) -> Path:
+    """Validate and save the buy-ratio artifact with joblib."""
+    validate_buy_ratio_artifact(artifact)
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    joblib.dump(artifact, out)
+    return out
+
+
+def load_buy_ratios(
+    path: str | Path = DEFAULT_BUY_RATIOS_PATH,
+    mode: str = MODE,
+) -> dict:
+    """Load and validate buy_ratios.joblib written by run.py."""
+    _validate_final_mode(mode)
+    p = Path(path)
+    if not p.exists():
+        raise FileNotFoundError(
+            f"Required buy-ratio artifact not found: {p}. Regenerate all artifacts via run.py."
+        )
+    artifact = joblib.load(p)
+    validate_buy_ratio_artifact(artifact, source=f"buy-ratio artifact at {p}", expected_mode=mode)
+    return artifact
+
+
+def validate_artifact_set(
+    model_bundle: dict,
+    calibration_artifact: dict,
+    buy_ratio_artifact: dict,
+    mode: str = MODE,
+) -> tuple[str, dict]:
+    """Ensure model bundle, calibration and buy ratios all come from the same run.py run."""
+    run_id, settings = validate_artifact_pair(model_bundle, calibration_artifact, mode=mode)
+    br_run_id, br_settings = validate_buy_ratio_artifact(
+        buy_ratio_artifact, "buy-ratio artifact", expected_mode=mode
+    )
+    if br_run_id != run_id:
+        raise ValueError(
+            f"Artifact run_id mismatch: model_bundle/calibration have {run_id!r}, "
+            f"buy-ratio artifact has {br_run_id!r}. Refusing to pair artifacts from different runs."
+        )
+    mismatches: list[str] = []
+    for key in ("mode", "k", "use_confidence_fallback"):
+        if settings[key] != br_settings[key]:
+            mismatches.append(f"{key}: model_bundle={settings[key]!r} vs buy_ratios={br_settings[key]!r}")
+    for key in ("percentile", "target_coverage"):
+        if not np.isclose(settings[key], br_settings[key], rtol=0.0, atol=1e-12):
+            mismatches.append(f"{key}: model_bundle={settings[key]!r} vs buy_ratios={br_settings[key]!r}")
+    if mismatches:
+        raise ValueError(
+            "Incompatible settings between model_bundle and buy-ratio artifact: " + "; ".join(mismatches)
+        )
+    return run_id, settings
+
+
+def load_model_bundle(
+    model_path: str | Path = DEFAULT_MODEL_PATH,
+    mode: str = MODE,
+    require_metadata: bool = True,
+) -> dict:
+    """Load a fitted final-mode model bundle artifact produced by run.py / model.fit_full_model()."""
+    _validate_final_mode(mode)
+    path = Path(model_path)
+    if not path.exists():
+        raise FileNotFoundError(
+            f"Required model artifact not found: {path}. "
+            "Fit and save the final-mode bundle using model.fit_full_model() (e.g. via run.py) "
+            "before invoking predict.py."
+        )
+    bundle = joblib.load(path)
+    validate_model_bundle(bundle, mode=mode, require_metadata=require_metadata)
+    return bundle
+
+
+def _extract_calibration_q(payload: dict, source: str) -> float:
+    """Validate and extract normalized CQR scalar q from a calibration artifact payload."""
+    method = payload.get("method")
+    if method is None or (isinstance(method, str) and not method.strip()):
+        raise ValueError(
+            f"Calibration artifact at {source} is missing required 'method' field "
+            f"(expected {EXPECTED_CALIBRATION_METHOD!r})."
+        )
+    if method != EXPECTED_CALIBRATION_METHOD:
+        raise ValueError(
+            f"Incompatible calibration method {method!r} in {source}; "
+            f"expected {EXPECTED_CALIBRATION_METHOD!r}."
+        )
+
+    has_q = "q" in payload and payload["q"] is not None
+    has_offset = "offset" in payload and payload["offset"] is not None
+    if not has_q and not has_offset:
+        raise ValueError(
+            f"Calibration artifact at {source} must contain a numeric 'q' or 'offset' field."
+        )
+
+    if has_q and has_offset:
+        q_val = _validate_calibration_value(payload["q"])
+        off_val = _validate_calibration_value(payload["offset"])
+        if not np.isclose(q_val, off_val, rtol=1e-12, atol=1e-12):
+            raise ValueError(
+                f"Calibration artifact at {source} has mismatched 'q' ({q_val}) and 'offset' ({off_val})."
+            )
+        return q_val
+
+    raw_q = payload["q"] if has_q else payload["offset"]
+    return _validate_calibration_value(raw_q)
+
+
+def load_calibration_artifact(
+    calibration_path: str | Path = DEFAULT_CALIBRATION_PATH,
+    mode: str = MODE,
+    require_metadata: bool = True,
+) -> dict:
+    """Load and validate full saved JSON calibration artifact including run_id and settings."""
+    _validate_final_mode(mode)
+    path = Path(calibration_path)
+    if not path.exists():
+        raise FileNotFoundError(
+            f"Required calibration artifact not found: {path}. "
+            "Fit and save calibration output via calibrate.fit_offset() / calibrate.calibration_report() "
+            "before invoking predict.py."
+        )
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise ValueError(f"Could not parse calibration JSON at {path}: {exc}") from exc
+
+    if not isinstance(payload, dict):
+        raise ValueError(
+            f"Calibration artifact at {path} must be a JSON object with "
+            f"method={EXPECTED_CALIBRATION_METHOD!r}, got {type(payload).__name__}."
+        )
+
+    _extract_calibration_q(payload, str(path))
+    if require_metadata or "run_id" in payload or "settings" in payload:
+        validate_artifact_metadata(payload, f"Calibration artifact at {path}", expected_mode=mode)
+
+    return payload
+
+
+def load_calibration_offset(
+    calibration_path: str | Path = DEFAULT_CALIBRATION_PATH,
+    mode: str = MODE,
+    require_metadata: bool = True,
+) -> float:
+    """Load fitted normalized CQR quantile q from a saved JSON calibration artifact."""
+    path = Path(calibration_path)
+    payload = load_calibration_artifact(
+        path, mode=mode, require_metadata=require_metadata
+    )
+    return _extract_calibration_q(payload, str(path))
+
+
+def _validate_calibration_value(calibration_offset: float) -> float:
+    """Validate that calibration quantile q is a finite non-boolean numeric scalar."""
+    if isinstance(calibration_offset, bool) or not isinstance(
+        calibration_offset, (int, float, np.number)
+    ):
+        raise ValueError(
+            f"calibration_offset must be a finite scalar float, got {calibration_offset!r}"
+        )
+    val = float(calibration_offset)
+    if not np.isfinite(val):
+        raise ValueError(f"calibration_offset must be finite, got {calibration_offset!r}")
+    return val
+
+
+def _validate_finite_scalar(value: object, field_name: str) -> float:
+    """Validate that value is a finite non-boolean numeric scalar and return float."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, np.number)):
+        raise ValueError(f"{field_name} must be a finite scalar number, got {value!r}")
+    num = float(value)
+    if not np.isfinite(num):
+        raise ValueError(f"{field_name} must be finite, got {value!r}")
+    return num
+
+
+def _validate_encoder(encoder: object) -> dict:
+    """Validate fitted similarity.fit_encoder() dictionary structure."""
+    if not isinstance(encoder, dict):
+        raise ValueError("model_bundle['encoder'] must be a dictionary returned by similarity.fit_encoder()")
+
+    required_encoder_keys = (*ENCODER_VOCAB_KEYS, "price_stats")
+    missing_keys = [k for k in required_encoder_keys if k not in encoder]
+    if missing_keys:
+        raise ValueError(f"model_bundle['encoder'] is missing required fields: {missing_keys}")
+
+    for key in ENCODER_VOCAB_KEYS:
+        vocab = encoder[key]
+        if not isinstance(vocab, (list, tuple)) or len(vocab) == 0:
+            raise ValueError(f"model_bundle['encoder'][{key!r}] must be a non-empty list of strings")
+        if any(not isinstance(item, str) or not item.strip() for item in vocab):
+            raise ValueError(f"model_bundle['encoder'][{key!r}] must contain non-empty strings")
+
+    price_stats = encoder["price_stats"]
+    if not isinstance(price_stats, dict) or len(price_stats) == 0:
+        raise ValueError("model_bundle['encoder']['price_stats'] must be a non-empty dictionary")
+    for sub_cat, stats in price_stats.items():
+        if not isinstance(stats, dict) or "mean" not in stats or "std" not in stats:
+            raise ValueError(
+                f"model_bundle['encoder']['price_stats'][{sub_cat!r}] must contain 'mean' and 'std'"
+            )
+        _validate_finite_scalar(
+            stats["mean"], f"model_bundle['encoder']['price_stats'][{sub_cat!r}]['mean']"
+        )
+        std_val = _validate_finite_scalar(
+            stats["std"], f"model_bundle['encoder']['price_stats'][{sub_cat!r}]['std']"
+        )
+        if std_val <= 0.0:
+            raise ValueError(
+                f"model_bundle['encoder']['price_stats'][{sub_cat!r}]['std'] must be positive, got {std_val}"
+            )
+
+    return encoder
+
+
+def _validate_models(models: object) -> None:
+    """Validate fitted quantile regressors exist and expose callable predict() methods."""
+    if not isinstance(models, dict) or any(alpha not in models for alpha in QUANTILES):
+        raise ValueError(f"model_bundle['models'] must contain quantile models for {QUANTILES}")
+
+    for alpha in QUANTILES:
+        reg = models[alpha]
+        if reg is None or not callable(getattr(reg, "predict", None)):
+            raise ValueError(
+                f"model_bundle['models'][{alpha!r}] must expose a callable predict() method"
+            )
+
+
+def _validate_pool(
+    pool: object,
+    encoder: dict,
+    feature_columns: object,
+    mode: str = MODE,
+) -> None:
+    """Validate historical analogue pool arrays, 8-week sales shape, and feature schema."""
+    _validate_final_mode(mode)
+    if not isinstance(pool, dict):
+        raise ValueError("model_bundle['pool'] must be a dictionary")
+    for key in ("sku_ids", "features", "sales", "feature_names"):
+        if key not in pool:
+            raise ValueError(f"model_bundle['pool'] is missing required key {key!r}")
+
+    sku_ids_raw = pool["sku_ids"]
+    if isinstance(sku_ids_raw, (str, bytes)) or not isinstance(
+        sku_ids_raw, (list, tuple, np.ndarray, pd.Series, pd.Index)
+    ):
+        raise ValueError("model_bundle['pool']['sku_ids'] must be a 1D sequence of SKU IDs")
+    sku_ids_arr = np.asarray(sku_ids_raw)
+    if sku_ids_arr.ndim != 1 or len(sku_ids_arr) == 0:
+        raise ValueError("model_bundle['pool']['sku_ids'] must be a non-empty 1D array")
+    n_pool = len(sku_ids_arr)
+
+    try:
+        features_arr = np.asarray(pool["features"], dtype=float)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"model_bundle['pool']['features'] must be numeric: {exc}") from exc
+    if features_arr.ndim != 2 or features_arr.shape[0] != n_pool or features_arr.shape[1] == 0:
+        raise ValueError(
+            f"model_bundle['pool']['features'] must be a 2D array with {n_pool} rows, got shape {features_arr.shape}"
+        )
+    if not np.isfinite(features_arr).all():
+        raise ValueError("model_bundle['pool']['features'] contains non-finite values")
+
+    try:
+        sales_arr = np.asarray(pool["sales"], dtype=float)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"model_bundle['pool']['sales'] must be numeric: {exc}") from exc
+    if sales_arr.ndim != 2 or sales_arr.shape != (n_pool, HORIZON):
+        raise ValueError(
+            f"model_bundle['pool']['sales'] must be a 2D array with shape ({n_pool}, {HORIZON}), "
+            f"got shape {sales_arr.shape}"
+        )
+    if not np.isfinite(sales_arr).all():
+        raise ValueError("model_bundle['pool']['sales'] contains non-finite values")
+
+    pool_fnames = pool["feature_names"]
+    if not isinstance(pool_fnames, (list, tuple, np.ndarray)):
+        raise ValueError("model_bundle['pool']['feature_names'] must be a sequence of feature names")
+    expected_sim_names = model_mod.feature_names(encoder, mode=mode)
+    if list(pool_fnames) != expected_sim_names or features_arr.shape[1] != len(expected_sim_names):
+        raise ValueError(
+            "model_bundle['pool']['feature_names'] and pool feature width must match model_bundle['encoder']"
+        )
+
+    expected_model_cols = [*expected_sim_names, *model_mod.MODEL_EXTRA_COLS]
+    if not isinstance(feature_columns, (list, tuple)) or list(feature_columns) != expected_model_cols:
+        raise ValueError(
+            "model_bundle['feature_columns'] must match encoded similarity features plus ['week_number', 'analogue_blend']"
+        )
+
+
+def validate_model_bundle(
+    model_bundle: dict,
+    mode: str = MODE,
+    require_metadata: bool = False,
+) -> None:
+    """Validate structure and required components of a model.fit_full_model() bundle."""
+    _validate_final_mode(mode)
+    if not isinstance(model_bundle, dict):
+        raise ValueError("model_bundle must be a dictionary returned by model.fit_full_model()")
+
+    required_keys = ("models", "pool", "encoder", "conf_threshold", "cat_avg", "feature_columns")
+    missing_keys = [k for k in required_keys if k not in model_bundle]
+    if missing_keys:
+        raise ValueError(f"model_bundle is missing required keys: {missing_keys}")
+
+    _validate_models(model_bundle["models"])
+    encoder = _validate_encoder(model_bundle["encoder"])
+    _validate_pool(
+        model_bundle["pool"],
+        encoder,
+        model_bundle["feature_columns"],
+        mode=mode,
+    )
+    _validate_finite_scalar(model_bundle["conf_threshold"], "model_bundle['conf_threshold']")
+
+    cat_avg = model_bundle["cat_avg"]
+    if not isinstance(cat_avg, dict) or "__overall__" not in cat_avg:
+        raise ValueError("model_bundle['cat_avg'] must be a dict containing '__overall__'")
+    for cat_key, avg_curve in cat_avg.items():
+        try:
+            avg_arr = np.asarray(avg_curve, dtype=float)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"model_bundle['cat_avg'][{cat_key!r}] must be numeric: {exc}") from exc
+        if avg_arr.shape != (HORIZON,) or not np.isfinite(avg_arr).all():
+            raise ValueError(
+                f"model_bundle['cat_avg'][{cat_key!r}] must be a finite 1D array of length {HORIZON}"
+            )
+
+    if require_metadata or "run_id" in model_bundle or "settings" in model_bundle:
+        validate_artifact_metadata(model_bundle, "model_bundle", expected_mode=mode)
+
+
+def validate_new_skus_df(
+    new_skus_df: pd.DataFrame,
+    expected_skus: int | None = None,
+) -> pd.DataFrame:
+    """Validate evaluation SKU attribute table before encoding and prediction."""
+    if not isinstance(new_skus_df, pd.DataFrame) or new_skus_df.empty:
+        raise ValueError("new_skus_df must be a non-empty DataFrame")
+
+    missing_cols = [col for col in REQUIRED_NEW_SKU_ATTRS if col not in new_skus_df.columns]
+    if missing_cols:
+        raise ValueError(f"new_skus_df is missing required attribute column(s): {missing_cols}")
+
+    work = new_skus_df.copy().reset_index(drop=True)
+    sku_series = work["sku_id"].astype(str).str.strip()
+    if work["sku_id"].isna().any() or sku_series.isin(["", "nan", "None"]).any():
+        raise ValueError("new_skus_df contains empty or missing sku_id values")
+    if sku_series.duplicated().any():
+        dups = sku_series[sku_series.duplicated()].unique().tolist()[:5]
+        raise ValueError(f"new_skus_df contains duplicate sku_id values, e.g. {dups}")
+    work["sku_id"] = sku_series
+
+    for col in REQUIRED_CATEGORICAL_ATTRS:
+        vals = work[col].astype(str).str.strip()
+        if work[col].isna().any() or vals.isin(["", "nan", "None"]).any():
+            raise ValueError(f"new_skus_df column {col!r} contains empty or missing values")
+
+    _validate_colour_column(work["colour"], "new_skus_df")
+
+    for col in REQUIRED_NUMERIC_ATTRS:
+        nums = pd.to_numeric(work[col], errors="coerce").to_numpy(dtype=float)
+        if np.isnan(nums).any() or not np.isfinite(nums).all():
+            raise ValueError(f"new_skus_df column {col!r} contains missing or non-finite values")
+
+    if expected_skus is not None and len(work) != expected_skus:
+        raise ValueError(
+            f"Expected exactly {expected_skus} evaluation SKUs, got {len(work)}"
+        )
+
+    return work
+
+
+def validate_predictions(
+    preds_df: pd.DataFrame,
+    expected_skus: int | None = None,
+) -> pd.DataFrame:
+    """Validate final calibrated predictions against submission schema and invariants."""
+    if not isinstance(preds_df, pd.DataFrame) or preds_df.empty:
+        raise ValueError("Predictions DataFrame must be non-empty")
+
+    missing = [c for c in SUBMISSION_COLUMNS if c not in preds_df.columns]
+    if missing:
+        raise ValueError(f"Predictions DataFrame is missing required column(s): {missing}")
+
+    out = preds_df[SUBMISSION_COLUMNS].copy()
+    out["sku_id"] = out["sku_id"].astype(str).str.strip()
+    if out["sku_id"].isin(["", "nan", "None"]).any():
+        raise ValueError("Predictions contain empty sku_id values")
+
+    wk = pd.to_numeric(out["week_number"], errors="coerce").to_numpy(dtype=float)
+    if np.isnan(wk).any() or not np.isfinite(wk).all() or not np.all(wk == np.round(wk)):
+        raise ValueError(f"week_number must contain whole numbers 1..{HORIZON}")
+    out["week_number"] = wk.astype(int)
+    if not out["week_number"].between(1, HORIZON).all():
+        raise ValueError(f"week_number values must be between 1 and {HORIZON}")
+
+    if out.duplicated(["sku_id", "week_number"]).any():
+        raise ValueError("Predictions contain duplicate (sku_id, week_number) pairs")
+
+    for col in ("p10", "p50", "p90"):
+        vals = pd.to_numeric(out[col], errors="coerce").to_numpy(dtype=float)
+        if np.isnan(vals).any() or not np.isfinite(vals).all():
+            raise ValueError(f"Column {col!r} contains missing or non-finite values")
+        if (vals < 0.0).any():
+            raise ValueError(f"Column {col!r} contains negative predictions")
+        out[col] = vals
+
+    if (out["p10"] > out["p50"]).any() or (out["p50"] > out["p90"]).any():
+        raise ValueError("Every prediction row must satisfy 0 <= p10 <= p50 <= p90")
+
+    n_skus = int(out["sku_id"].nunique())
+    wk_counts = out.groupby("sku_id")["week_number"].nunique()
+    if not (wk_counts == HORIZON).all():
+        raise ValueError(f"Every SKU must have exactly {HORIZON} forecast weeks")
+    if len(out) != n_skus * HORIZON:
+        raise ValueError(
+            f"Expected {n_skus * HORIZON} rows ({n_skus} SKUs x {HORIZON} weeks), got {len(out)}"
+        )
+
+    if expected_skus is not None:
+        expected_rows = expected_skus * HORIZON
+        if n_skus != expected_skus or len(out) != expected_rows:
+            raise ValueError(
+                f"Expected {expected_skus} SKUs and {expected_rows} rows, "
+                f"got {n_skus} SKUs and {len(out)} rows"
+            )
+
+    return out
+
+
+def predict_with_details(
+    new_skus_df: pd.DataFrame,
+    model_bundle: dict,
+    calibration_offset: float,
+    k: int = K_NEIGHBOURS,
+    mode: str = MODE,
+    use_confidence_fallback: bool = False,
+    expected_skus: int | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Generate calibrated 8-week national predictions plus diagnostics for new SKUs."""
+    _validate_final_mode(mode)
+    validate_model_bundle(model_bundle, mode=mode, require_metadata=False)
+    if "settings" in model_bundle:
+        bundle_settings = model_bundle["settings"]
+        if int(k) != int(bundle_settings["k"]):
+            raise ValueError(
+                f"Incompatible prediction setting 'k': bundle requires k={bundle_settings['k']}, got k={k}."
+            )
+        if bool(use_confidence_fallback) != bool(bundle_settings["use_confidence_fallback"]):
+            raise ValueError(
+                "Incompatible prediction setting 'use_confidence_fallback': bundle requires "
+                f"{bundle_settings['use_confidence_fallback']!r}, got {bool(use_confidence_fallback)!r}."
+            )
+    q = _validate_calibration_value(calibration_offset)
+    skus = validate_new_skus_df(new_skus_df, expected_skus=expected_skus)
+
+    encoder = model_bundle["encoder"]
+    pool = model_bundle["pool"]
+
+    target_features, target_sku_ids, _ = model_mod.build_sku_features(
+        skus, encoder=encoder, mode=mode
+    )
+    blends, low_conf_flags, mean_dists, unseen_flags = model_mod.compute_query_blends(
+        skus,
+        target_features,
+        pool["features"],
+        pool["sales"],
+        pool["sku_ids"],
+        encoder,
+        float(model_bundle["conf_threshold"]),
+        model_bundle["cat_avg"],
+        k=k,
+        mode=mode,
+        use_confidence_fallback=use_confidence_fallback,
+    )
+
+    X_new, _, keys_new = model_mod.build_training_table(
+        target_sku_ids,
+        target_features,
+        blends,
+        sales=None,
+        sim_feature_names=pool["feature_names"],
+    )
+    if list(X_new.columns) != list(model_bundle["feature_columns"]):
+        raise ValueError(
+            "Inference feature columns do not match fitted model feature columns; "
+            "ensure the fitted historical encoder matches model_bundle."
+        )
+
+    bands = model_mod.predict_quantile_bands(
+        model_bundle["models"], X_new, X_new["analogue_blend"]
+    )
+    uncalibrated = pd.DataFrame({
+        "sku_id": keys_new["sku_id"].to_numpy(),
+        "week_number": keys_new["week_number"].to_numpy(dtype=int),
+        "p10": bands["p10"].to_numpy(dtype=float),
+        "p50": bands["p50"].to_numpy(dtype=float),
+        "p90": bands["p90"].to_numpy(dtype=float),
+    })
+
+    calibrated = calibrate.apply_calibration(uncalibrated, q)
+    submission_df = validate_predictions(calibrated, expected_skus=expected_skus)
+
+    details_df = pd.DataFrame({
+        "sku_id": submission_df["sku_id"].to_numpy(),
+        "week_number": submission_df["week_number"].to_numpy(dtype=int),
+        "p10": submission_df["p10"].to_numpy(dtype=float),
+        "p50": submission_df["p50"].to_numpy(dtype=float),
+        "p90": submission_df["p90"].to_numpy(dtype=float),
+        "uncalibrated_p10": bands["p10"].to_numpy(dtype=float),
+        "uncalibrated_p50": bands["p50"].to_numpy(dtype=float),
+        "uncalibrated_p90": bands["p90"].to_numpy(dtype=float),
+        "analogue_blend": X_new["analogue_blend"].to_numpy(dtype=float),
+        "is_low_conf": np.repeat(low_conf_flags, HORIZON),
+        "has_unseen": np.repeat(unseen_flags, HORIZON),
+        "mean_dist": np.repeat(mean_dists, HORIZON),
+        "q": np.full(len(submission_df), q, dtype=float),
+    })
+    return submission_df, details_df
+
+
+def predict_new_skus(
+    new_skus_df: pd.DataFrame,
+    model_bundle: dict,
+    calibration_offset: float,
+    k: int = K_NEIGHBOURS,
+    mode: str = MODE,
+    use_confidence_fallback: bool = False,
+    expected_skus: int | None = None,
+) -> pd.DataFrame:
+    """Generate calibrated submission DataFrame [sku_id, week_number, p10, p50, p90]."""
+    submission_df, _ = predict_with_details(
+        new_skus_df=new_skus_df,
+        model_bundle=model_bundle,
+        calibration_offset=calibration_offset,
+        k=k,
+        mode=mode,
+        use_confidence_fallback=use_confidence_fallback,
+        expected_skus=expected_skus,
+    )
+    return submission_df
+
+
+def save_submission(
+    preds_df: pd.DataFrame,
+    output_path: str | Path = DEFAULT_SUBMISSION_PATH,
+    expected_skus: int | None = EXPECTED_EVAL_SKUS,
+) -> Path:
+    """Validate submission DataFrame and write CSV, creating parent directories if needed."""
+    validated = validate_predictions(preds_df, expected_skus=expected_skus)
+    out_path = Path(output_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    validated.to_csv(out_path, index=False)
+    return out_path
+
+
+def run_prediction_pipeline(
+    new_skus_df: pd.DataFrame,
+    model_bundle: dict,
+    calibration_offset: float,
+    output_path: str | Path = DEFAULT_SUBMISSION_PATH,
+    k: int = K_NEIGHBOURS,
+    mode: str = MODE,
+    use_confidence_fallback: bool = False,
+    expected_skus: int | None = EXPECTED_EVAL_SKUS,
+) -> tuple[pd.DataFrame, Path]:
+    """Run final-mode inference + calibration and save validated submission CSV."""
+    preds_df = predict_new_skus(
+        new_skus_df=new_skus_df,
+        model_bundle=model_bundle,
+        calibration_offset=calibration_offset,
+        k=k,
+        mode=mode,
+        use_confidence_fallback=use_confidence_fallback,
+        expected_skus=expected_skus,
+    )
+    saved_path = save_submission(
+        preds_df, output_path=output_path, expected_skus=expected_skus
+    )
+    return preds_df, saved_path
+
+
+def predict_from_artifacts(
+    new_skus_path: str | Path | None = None,
+    model_path: str | Path = DEFAULT_MODEL_PATH,
+    calibration_path: str | Path = DEFAULT_CALIBRATION_PATH,
+    output_path: str | Path = DEFAULT_SUBMISSION_PATH,
+    k: int = K_NEIGHBOURS,
+    mode: str = MODE,
+    use_confidence_fallback: bool = False,
+    expected_skus: int | None = EXPECTED_EVAL_SKUS,
+) -> tuple[pd.DataFrame, Path]:
+    """Load saved artifacts and new_skus.csv, generate calibrated predictions, and write CSV."""
+    _validate_final_mode(mode)
+    new_skus_df = load_new_skus_table(new_skus_path)
+    model_bundle = load_model_bundle(model_path, mode=mode, require_metadata=True)
+    calibration_artifact = load_calibration_artifact(
+        calibration_path, mode=mode, require_metadata=True
+    )
+    validate_artifact_pair(
+        model_bundle,
+        calibration_artifact,
+        mode=mode,
+        k=k,
+        use_confidence_fallback=use_confidence_fallback,
+    )
+    calibration_q = _extract_calibration_q(calibration_artifact, str(calibration_path))
+    return run_prediction_pipeline(
+        new_skus_df=new_skus_df,
+        model_bundle=model_bundle,
+        calibration_offset=calibration_q,
+        output_path=output_path,
+        k=k,
+        mode=mode,
+        use_confidence_fallback=use_confidence_fallback,
+        expected_skus=expected_skus,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entrypoint for artifact-based final-mode batch prediction."""
+    parser = argparse.ArgumentParser(
+        description="Generate calibrated R4 submission predictions from fitted model and calibration artifacts."
+    )
+    parser.add_argument("--new-skus", default=None, help="Path to new_skus.csv.")
+    parser.add_argument("--model", default=str(DEFAULT_MODEL_PATH), help="Path to model_bundle.joblib.")
+    parser.add_argument(
+        "--calibration", default=str(DEFAULT_CALIBRATION_PATH), help="Path to calibration.json."
+    )
+    parser.add_argument(
+        "--output", default=str(DEFAULT_SUBMISSION_PATH), help="Output submission CSV path."
+    )
+    parser.add_argument(
+        "--expected-skus",
+        type=int,
+        default=EXPECTED_EVAL_SKUS,
+        help=f"Expected number of evaluation SKUs (default: {EXPECTED_EVAL_SKUS}).",
+    )
+    parser.add_argument(
+        "--mode",
+        default=None,
+        help=f"Forecasting mode (default: config.MODE={MODE!r}; only 'final' is permitted).",
+    )
+    args = parser.parse_args(argv)
+    selected_mode = MODE if args.mode is None else args.mode
+
+    try:
+        preds_df, out_path = predict_from_artifacts(
+            new_skus_path=args.new_skus,
+            model_path=args.model,
+            calibration_path=args.calibration,
+            output_path=args.output,
+            mode=selected_mode,
+            expected_skus=args.expected_skus,
+        )
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+    print(
+        f"Saved {len(preds_df)} predictions for {preds_df['sku_id'].nunique()} SKUs to {out_path}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
