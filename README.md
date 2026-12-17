@@ -25,6 +25,28 @@ Given product attributes (`category`, `sub_category`, `colour`, `material`, `pri
 
 ---
 
+## Setup
+
+Use **Python 3.13**. From the repo root, create and activate a virtual environment, then install the requirements:
+
+```bash
+# Windows (PowerShell)
+py -3.13 -m venv .venv
+.venv\Scripts\Activate.ps1
+
+# Mac / Linux
+python3.13 -m venv .venv
+source .venv/bin/activate
+
+pip install -r FULL_CODE/requirements.txt
+```
+
+Unzip the organisers' pack and put it at the repo root as `pack/`, so that `pack/data/*.csv` and `pack/evaluate.py` exist. Do not create a `data/` folder.
+
+Rough timings: tests about 7 minutes, a full run about 3 minutes, `--from-artifacts` about 12 seconds.
+
+---
+
 ## Data Setup
 
 Paths below are relative to the repository root (the folder that holds `FULL_CODE/`), not to `FULL_CODE/`. The simplest setup is to put the organisers' pack at `pack/` in the repo root (`pack/data/*.csv` and `pack/evaluate.py`); both are gitignored. Each script looks for the data in this order:
@@ -76,6 +98,8 @@ python run.py --mode final --require-official-check
 ```
 
 It writes `../submission/R4_predictions.csv` and, in `artifacts/`: `model_bundle.joblib`, `calibration.json`, `buy_ratios.joblib`, `dev_holdout.json`, `R4_dev_predictions.csv` and `metrics_final.json`. The dev holdout trains a separate model on SKUs launched before 2025-07-07 and never changes the submission. Add `--skip-dev-holdout` to skip it (and `metrics_final.json`).
+
+A full run rewrites the files in FULL_CODE/artifacts/ with a new run id and timestamp; the predictions and the submission stay identical. Use --from-artifacts to reproduce the submission without changing any committed file.
 
 This finds the pack data through `R4_DATA`, `data/` or `pack/data/` in the repo root, and the evaluator at `pack/evaluate.py` (see Data Setup). If they are elsewhere, point to them explicitly:
 

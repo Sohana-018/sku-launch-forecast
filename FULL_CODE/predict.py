@@ -1066,7 +1066,7 @@ def save_submission(
     validated = validate_predictions(preds_df, expected_skus=expected_skus)
     out_path = Path(output_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    validated.to_csv(out_path, index=False)
+    validated.to_csv(out_path, index=False, lineterminator="\n")
     return out_path
 
 
