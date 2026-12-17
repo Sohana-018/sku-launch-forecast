@@ -54,6 +54,7 @@ st.info(
 
 st.header("New SKUs")
 
+new_skus = None
 try:
     new_skus = data.load_new_skus()
 
@@ -75,6 +76,7 @@ except Exception as e:
 
 st.header("Forecasting Model")
 
+predictions = None
 try:
     model_bundle = predict.load_model_bundle()
 
@@ -86,28 +88,31 @@ try:
         "Model, calibration and buy-quantity artifacts "
         "loaded successfully!"
     )
+    if new_skus is None:
+        st.caption("Forecast generation needs new_skus.csv.")
+    else:
         # Generate 8-week forecasts
-    predictions, prediction_details = predict.predict_with_details(
-        new_skus_df=new_skus,
-        model_bundle=model_bundle,
-        calibration_offset=float(calibration["offset"]),
-        mode="final",
-        expected_skus=len(new_skus)
-    )
+        predictions, prediction_details = predict.predict_with_details(
+            new_skus_df=new_skus,
+            model_bundle=model_bundle,
+            calibration_offset=float(calibration["offset"]),
+            mode="final",
+            expected_skus=len(new_skus)
+        )
         # Calculate recommended buy quantity
-    predictions["recommended_buy"] = decision.buy_from_band(
-        predictions["p10"],
-        predictions["p90"]
-    )
+        predictions["recommended_buy"] = decision.buy_from_band(
+            predictions["p10"],
+            predictions["p90"]
+        )
 
-    st.subheader("8-Week Demand Forecast")
+        st.subheader("8-Week Demand Forecast")
 
-    st.success("Forecasts generated successfully!")
+        st.success("Forecasts generated successfully!")
 
-    st.dataframe(
-        predictions,
-        width="stretch"
-    )
+        st.dataframe(
+            predictions,
+            width="stretch"
+        )
 
 except Exception as e:
     st.error(
@@ -120,8 +125,11 @@ except Exception as e:
 st.divider()
 st.header("📊 Naive vs Model Comparison")
 
+truth_df = None
+baseline_df = None
+model_df = None
 try:
-    truth_path = ROOT_DIR / "data" / "dev_truth.csv"
+    truth_path = data.DATA_DIR / "dev_truth.csv"
     if not truth_path.is_file():
         st.caption("The baseline comparison needs dev_truth.csv.")
     else:
@@ -209,51 +217,54 @@ st.info(
 )
 # Calculate inventory costs using development actuals
 
-try:
-    actuals = (
-        truth_df.groupby(["sku_id", "week_number"], as_index=False)
-        ["actual_units"].sum()
-    )
-
-    model_cost_data = actuals.merge(
-        model_df,
-        on=["sku_id", "week_number"]
-    )
-
-    baseline_cost_data = actuals.merge(
-        baseline_df,
-        on=["sku_id", "week_number"]
-    )
-
-    def calculate_inventory_cost(df):
-        buy_qty = decision.buy_from_band(df["p10"], df["p90"])
-
-        understock_cost = (
-            np.maximum(df["actual_units"].to_numpy() - buy_qty, 0).sum() * CU
+if truth_df is None or baseline_df is None or model_df is None:
+    st.caption("Inventory cost analysis needs dev_truth.csv.")
+else:
+    try:
+        actuals = (
+            truth_df.groupby(["sku_id", "week_number"], as_index=False)
+            ["actual_units"].sum()
         )
 
-        overstock_cost = (
-            np.maximum(buy_qty - df["actual_units"].to_numpy(), 0).sum() * CO
+        model_cost_data = actuals.merge(
+            model_df,
+            on=["sku_id", "week_number"]
         )
 
-        return understock_cost + overstock_cost
+        baseline_cost_data = actuals.merge(
+            baseline_df,
+            on=["sku_id", "week_number"]
+        )
 
-    baseline_cost = calculate_inventory_cost(baseline_cost_data)
-    model_cost = calculate_inventory_cost(model_cost_data)
+        def calculate_inventory_cost(df):
+            buy_qty = decision.buy_from_band(df["p10"], df["p90"])
 
-    st.subheader("Development Inventory Cost")
+            understock_cost = (
+                np.maximum(df["actual_units"].to_numpy() - buy_qty, 0).sum() * CU
+            )
 
-    col1, col2, col3 = st.columns(3)
+            overstock_cost = (
+                np.maximum(buy_qty - df["actual_units"].to_numpy(), 0).sum() * CO
+            )
 
-    col1.metric("Baseline Cost", f"₹{baseline_cost:,.0f}")
-    col2.metric("Our Model Cost", f"₹{model_cost:,.0f}")
-    col3.metric(
-        "Cost Saved",
-        f"₹{baseline_cost - model_cost:,.0f}"
-    )
+            return understock_cost + overstock_cost
 
-except Exception as e:
-    st.error(f"Could not calculate inventory costs: {e}")
+        baseline_cost = calculate_inventory_cost(baseline_cost_data)
+        model_cost = calculate_inventory_cost(model_cost_data)
+
+        st.subheader("Development Inventory Cost")
+
+        col1, col2, col3 = st.columns(3)
+
+        col1.metric("Baseline Cost", f"₹{baseline_cost:,.0f}")
+        col2.metric("Our Model Cost", f"₹{model_cost:,.0f}")
+        col3.metric(
+            "Cost Saved",
+            f"₹{baseline_cost - model_cost:,.0f}"
+        )
+
+    except Exception as e:
+        st.error(f"Could not calculate inventory costs: {e}")
     # --------------------------------------------------
 # MANUAL BUY QUANTITY OVERRIDE
 # --------------------------------------------------
@@ -264,7 +275,7 @@ st.header("📝 Manual Buy Quantity Override")
 if "override_history" not in st.session_state:
     st.session_state.override_history = []
 
-if "predictions" in locals() and not predictions.empty:
+if predictions is not None and not predictions.empty:
 
     # Calculate total recommended quantity per SKU
     sku_buys = (
@@ -343,7 +354,7 @@ else:
 st.divider()
 st.header("🏆 Top 10 SKUs by Recommended Purchase Quantity")
 
-if "predictions" in locals() and not predictions.empty:
+if predictions is not None and not predictions.empty:
 
     top_10_skus = (
         predictions.groupby("sku_id", as_index=False)
@@ -386,7 +397,7 @@ st.success(f"Active Forecasting Mode: {MODE.upper()}")
 st.divider()
 st.header("📈 Forecast Metrics")
 
-if "predictions" in locals() and not predictions.empty:
+if predictions is not None and not predictions.empty:
 
     total_skus = predictions["sku_id"].nunique()
 
