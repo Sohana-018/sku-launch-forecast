@@ -60,19 +60,35 @@ python -m pytest -q
 
 ## Running the Pipeline & Regenerating the Submission
 
-Run the end-to-end final pipeline from inside `FULL_CODE/` to train, calibrate, validate against `pack/evaluate.py --check-only`, and regenerate `submission/R4_predictions.csv`:
+One command, run from inside `FULL_CODE/`, trains, calibrates, writes every output and checks the submission with the organisers' `evaluate.py --check-only`:
 
 ```bash
 cd FULL_CODE
 python run.py --mode final --require-official-check
 ```
 
+It writes `../submission/R4_predictions.csv` and, in `artifacts/`: `model_bundle.joblib`, `calibration.json`, `buy_ratios.joblib`, `dev_holdout.json`, `R4_dev_predictions.csv` and `metrics_final.json`. The dev holdout trains a separate model on SKUs launched before 2025-07-07 and never changes the submission. Add `--skip-dev-holdout` to skip it (and `metrics_final.json`).
+
+If the pack is not at `FULL_CODE/data/` or `FULL_CODE/pack/data/`, point to it and to the organisers' evaluator explicitly:
+
+```bash
+python run.py --mode final --require-official-check \
+    --data-dir "<path to pack>/data" \
+    --evaluate-script "<path to pack>/evaluate.py"
+```
+
+**Write the submission from the saved models only (no training, a few seconds):**
+
+```bash
+python run.py --from-artifacts --mode final --require-official-check \
+    --data-dir "<path to pack>/data" \
+    --evaluate-script "<path to pack>/evaluate.py"
+```
+
+This loads `artifacts/model_bundle.joblib`, `calibration.json` and `buy_ratios.joblib`, refuses to run if any is missing or they come from different runs, and writes the same `submission/R4_predictions.csv` byte for byte.
+
 Optional commands (from inside `FULL_CODE/`):
 
-- **Include honest `dev_truth` holdout evaluation:**
-  ```bash
-  python run.py --mode final --require-official-check --dev-holdout-out artifacts/dev_holdout.json
-  ```
 - **Validate the submission format:**
   ```bash
   python validate_submission.py ../submission/R4_predictions.csv

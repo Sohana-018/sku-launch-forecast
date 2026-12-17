@@ -592,7 +592,7 @@ def test_cli_console_reports_in_sample_cov_label(
     }
     monkeypatch.setattr(run_mod, "run_pipeline", lambda **_: stub_summary)
 
-    rc = run_mod.main(["--skip-uncertainty"])
+    rc = run_mod.main(["--skip-uncertainty", "--skip-dev-holdout"])
     assert rc == 0
     out = capsys.readouterr().out
     assert "before_cov=0.720" in out
@@ -1068,3 +1068,110 @@ def test_confidence_fallback_flag_parses_and_defaults_off(monkeypatch: pytest.Mo
     assert run_mod.main([]) == 1
     assert run_mod.main(["--confidence-fallback"]) == 1
     assert captured == [False, True]
+
+
+def _stub_summary(tmp_path: Path, artifacts: dict | None = None) -> dict:
+    arts = {
+        "model_bundle": str(tmp_path / "art" / "model_bundle.joblib"),
+        "calibration": str(tmp_path / "art" / "calibration.json"),
+        "buy_ratios": str(tmp_path / "art" / "buy_ratios.joblib"),
+        "submission": str(tmp_path / "R4_predictions.csv"),
+    }
+    arts.update(artifacts or {})
+    return {
+        "run_id": "stub-run",
+        "data_dir": str(tmp_path),
+        "artifacts": arts,
+        "buy_ratios": {
+            "n_skus": 1050, "n_denominator_guarded": 0, "critical_level": "5/7",
+            "k": 750, "global_quantile": 1.2382, "n_low_conf": 0, "low_conf_quantile": None,
+        },
+        "dev_holdout": None,
+        "counts": {"full_history_skus": 1200, "eligible_history_skus": 1050, "new_skus": 150, "encoder_feature_dim": 110},
+        "calibration_report": {
+            "method": "cqr_normalized_median", "q": 0.0377,
+            "before": {"coverage": 0.771}, "after": {"coverage": 0.800, "wape": 0.4205},
+        },
+        "validation": {"rows": 1200, "skus": 150, "official_check": "skipped_missing_pack_evaluate",
+                       "evaluate_script": str(tmp_path / "evaluate.py")},
+        "uncertainty": None,
+    }
+
+
+def test_one_command_runs_dev_holdout_and_metrics_by_default_and_skip_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import write_metrics_final
+
+    calls: list[dict] = []
+    metrics_calls: list[list[str]] = []
+    monkeypatch.setattr(run_mod, "run_pipeline", lambda **kw: calls.append(kw) or _stub_summary(tmp_path))
+    monkeypatch.setattr(write_metrics_final, "main", lambda argv: metrics_calls.append(argv) or 0)
+    art = tmp_path / "art"
+    base = ["--model-out", str(art / "model_bundle.joblib"), "--calibration-out", str(art / "calibration.json")]
+    data_with_truth = tmp_path / "data_with_truth"
+    data_with_truth.mkdir()
+    (data_with_truth / "dev_truth.csv").write_text("sku_id\n", encoding="utf-8")
+    monkeypatch.setattr(run_mod, "resolve_data_dir", lambda _=None: data_with_truth)
+
+    # Default: dev holdout + dev predictions beside the bundle, then metrics_final.json
+    assert run_mod.main(base) == 0
+    assert calls[-1]["dev_holdout_path"] == str(art / "dev_holdout.json")
+    assert calls[-1]["dev_preds_path"] == str(art / "R4_dev_predictions.csv")
+    assert len(metrics_calls) == 1
+    argv = metrics_calls[0]
+    assert argv[argv.index("--artifacts-dir") + 1] == str(art)
+    assert argv[argv.index("--submission") + 1] == str(tmp_path / "R4_predictions.csv")
+
+    # --skip-dev-holdout: no dev holdout, no dev predictions, no metrics_final
+    assert run_mod.main(base + ["--skip-dev-holdout"]) == 0
+    assert calls[-1]["dev_holdout_path"] is None
+    assert calls[-1]["dev_preds_path"] is None
+    assert len(metrics_calls) == 1
+
+    # Explicit paths are still honoured
+    assert run_mod.main(base + ["--dev-holdout-out", str(art / "x.json")]) == 0
+    assert calls[-1]["dev_holdout_path"] == str(art / "x.json")
+    assert len(metrics_calls) == 2
+
+    # A custom --dev-truth runs the dev holdout but skips metrics_final (it reads <data-dir>/dev_truth.csv)
+    assert run_mod.main(base + ["--dev-truth", str(tmp_path / "other_truth.csv")]) == 0
+    assert calls[-1]["dev_truth_path"] == str(tmp_path / "other_truth.csv")
+    assert len(metrics_calls) == 2
+
+    # No dev_truth.csv and nothing requested explicitly: skipped with a note, no metrics
+    (data_with_truth / "dev_truth.csv").unlink()
+    assert run_mod.main(base) == 0
+    assert calls[-1]["dev_holdout_path"] is None and calls[-1]["dev_preds_path"] is None
+    assert len(metrics_calls) == 2
+
+    # The new flags parse and default to off
+    with pytest.raises(SystemExit):
+        run_mod.main(["--from-artifacts", "--unknown-flag"])
+
+
+def test_from_artifacts_missing_bundle_fails_clearly_without_training(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    dataset_dir = _write_synthetic_competition_dataset(
+        tmp_path / "data", n_eligible=16, n_prehistory=2, n_new_skus=4
+    )
+
+    def _no_training(**_):
+        raise AssertionError("--from-artifacts must not train")
+
+    monkeypatch.setattr(run_mod, "run_pipeline", _no_training)
+    rc = run_mod.main([
+        "--from-artifacts",
+        "--data-dir", str(dataset_dir),
+        "--model-out", str(tmp_path / "missing" / "model_bundle.joblib"),
+        "--calibration-out", str(tmp_path / "missing" / "calibration.json"),
+        "--output", str(tmp_path / "R4_predictions.csv"),
+        "--expected-skus", "4",
+    ])
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "--from-artifacts failed" in err
+    assert "model artifact not found" in err
+    assert not (tmp_path / "R4_predictions.csv").exists()
+

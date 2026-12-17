@@ -662,6 +662,76 @@ def run_pipeline(
     }
 
 
+def predict_from_saved_artifacts(
+    data_dir: str | Path | None = None,
+    model_path: str | Path = predict_mod.DEFAULT_MODEL_PATH,
+    calibration_path: str | Path = predict_mod.DEFAULT_CALIBRATION_PATH,
+    buy_ratios_path: str | Path | None = None,
+    submission_path: str | Path = predict_mod.DEFAULT_SUBMISSION_PATH,
+    mode: str = MODE,
+    expected_skus: int | None = predict_mod.EXPECTED_EVAL_SKUS,
+    evaluate_script: str | Path | None = None,
+    require_official_check: bool = False,
+) -> dict:
+    """Load-only path: write the submission from saved artifacts with no training.
+
+    Loads model_bundle.joblib, calibration.json and buy_ratios.joblib with predict.py's loaders,
+    checks all three come from one run with matching settings, predicts new_skus.csv using the
+    saved k / fallback settings, writes the submission and runs the official check.
+    """
+    _validate_final_mode(mode)
+    paths = resolve_data_paths(data_dir)
+    if buy_ratios_path is None:
+        buy_ratios_path = Path(model_path).parent / predict_mod.DEFAULT_BUY_RATIOS_PATH.name
+    run_id, settings = predict_mod.validate_artifact_set(
+        predict_mod.load_model_bundle(model_path, mode=mode),
+        predict_mod.load_calibration_artifact(calibration_path, mode=mode),
+        predict_mod.load_buy_ratios(buy_ratios_path, mode=mode),
+        mode=mode,
+    )
+    preds_df, saved_submission_path = predict_mod.predict_from_artifacts(
+        new_skus_path=paths["new_skus"],
+        model_path=model_path,
+        calibration_path=calibration_path,
+        output_path=submission_path,
+        k=settings["k"],
+        mode=mode,
+        use_confidence_fallback=settings["use_confidence_fallback"],
+        expected_skus=expected_skus,
+    )
+    validation = validate_saved_submission(
+        saved_submission_path,
+        expected_skus=expected_skus,
+        evaluate_script=resolve_evaluate_script(evaluate_script, data_dir=paths["data_dir"]),
+        require_official_check=require_official_check,
+    )
+    return {
+        "run_id": run_id,
+        "settings": settings,
+        "data_dir": str(paths["data_dir"]),
+        "artifacts": {
+            "model_bundle": str(model_path),
+            "calibration": str(calibration_path),
+            "buy_ratios": str(buy_ratios_path),
+            "submission": str(saved_submission_path),
+        },
+        "submission_rows": int(len(preds_df)),
+        "validation": validation,
+    }
+
+
+def _print_official_check(val: dict) -> None:
+    eval_label = val.get("evaluate_script", DEFAULT_EVALUATE_SCRIPT)
+    if val["official_check"] == "passed":
+        detail = f" — {val['official_output']}" if val.get("official_output") else ""
+        print(f"Official check : PASSED ({eval_label} --check-only){detail}")
+    else:
+        print(
+            f"Official check : SKIPPED (evaluator not found at {eval_label}; "
+            "pass --require-official-check to enforce official validation)"
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint for executing the full RT-04 training, calibration, and submission pipeline."""
     parser = argparse.ArgumentParser(
@@ -694,8 +764,9 @@ def main(argv: list[str] | None = None) -> int:
         "--dev-holdout-out",
         default=None,
         help=(
-            "Optional JSON path for an honest dev_truth before/after comparison. Trains a separate "
-            "model on SKUs launched before TRAIN_CUTOFF; the submission is unaffected."
+            "JSON path for the honest dev_truth before/after comparison (default: dev_holdout.json "
+            "beside --model-out). Trains a separate model on SKUs launched before TRAIN_CUTOFF; "
+            "the submission is unaffected. Runs by default; see --skip-dev-holdout."
         ),
     )
     parser.add_argument(
@@ -707,8 +778,21 @@ def main(argv: list[str] | None = None) -> int:
         "--dev-preds-out",
         default=None,
         help=(
-            "Optional CSV path for writing dev-holdout predictions "
-            "(sku_id, week_number, p10, p50, p90, is_low_conf)."
+            "CSV path for dev-holdout predictions (sku_id, week_number, p10, p50, p90, is_low_conf) "
+            "(default: R4_dev_predictions.csv beside --model-out)."
+        ),
+    )
+    parser.add_argument(
+        "--skip-dev-holdout",
+        action="store_true",
+        help="Skip the dev holdout, its predictions CSV and metrics_final.json (faster).",
+    )
+    parser.add_argument(
+        "--from-artifacts",
+        action="store_true",
+        help=(
+            "Load-only: write the submission from saved model_bundle.joblib, calibration.json and "
+            "buy_ratios.joblib (paths from --model-out/--calibration-out/--buy-ratios-out) with no training."
         ),
     )
     parser.add_argument(
@@ -762,6 +846,51 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     selected_mode = MODE if args.mode is None else args.mode
 
+    if args.from_artifacts:
+        try:
+            loaded = predict_from_saved_artifacts(
+                data_dir=args.data_dir,
+                model_path=args.model_out,
+                calibration_path=args.calibration_out,
+                buy_ratios_path=args.buy_ratios_out,
+                submission_path=args.output,
+                mode=selected_mode,
+                expected_skus=args.expected_skus,
+                evaluate_script=args.evaluate_script,
+                require_official_check=args.require_official_check,
+            )
+        except (FileNotFoundError, ValueError, RuntimeError) as exc:
+            print(f"ERROR: --from-artifacts failed: {exc}", file=sys.stderr)
+            return 1
+        val = loaded["validation"]
+        print("Mode           : --from-artifacts (load-only, no training)")
+        print(f"Run ID         : {loaded['run_id']}")
+        print(f"Model bundle   : {loaded['artifacts']['model_bundle']}")
+        print(f"Calibration    : {loaded['artifacts']['calibration']}")
+        print(f"Buy ratios     : {loaded['artifacts']['buy_ratios']}")
+        print(f"Submission     : {loaded['artifacts']['submission']} ({val['rows']} rows, {val['skus']} SKUs)")
+        _print_official_check(val)
+        return 0
+
+    # Dev holdout and metrics_final.json run by default, beside the model bundle.
+    # If dev_truth.csv is unavailable and no dev output was asked for explicitly, skip with a note
+    # instead of failing after training.
+    artifacts_dir = Path(args.model_out).parent
+    dev_holdout_out = args.dev_holdout_out
+    dev_preds_out = args.dev_preds_out
+    run_default_dev = not args.skip_dev_holdout
+    if run_default_dev and dev_holdout_out is None and dev_preds_out is None and args.dev_truth is None:
+        try:
+            has_truth = (resolve_data_dir(args.data_dir) / "dev_truth.csv").is_file()
+        except FileNotFoundError:
+            has_truth = True  # let run_pipeline report the missing data directory
+        if not has_truth:
+            run_default_dev = False
+            print("Dev holdout    : SKIPPED (no dev_truth.csv in the data directory)")
+    if run_default_dev:
+        dev_holdout_out = dev_holdout_out or str(artifacts_dir / "dev_holdout.json")
+        dev_preds_out = dev_preds_out or str(artifacts_dir / "R4_dev_predictions.csv")
+
     try:
         summary = run_pipeline(
             data_dir=args.data_dir,
@@ -769,7 +898,7 @@ def main(argv: list[str] | None = None) -> int:
             calibration_path=args.calibration_out,
             submission_path=args.output,
             buy_ratios_path=args.buy_ratios_out,
-            dev_holdout_path=args.dev_holdout_out,
+            dev_holdout_path=dev_holdout_out,
             dev_truth_path=args.dev_truth,
             mode=selected_mode,
             use_confidence_fallback=args.confidence_fallback,
@@ -778,7 +907,7 @@ def main(argv: list[str] | None = None) -> int:
             require_official_check=args.require_official_check,
             compute_uncertainty=not args.skip_uncertainty,
             verbose=args.verbose,
-            dev_preds_path=args.dev_preds_out,
+            dev_preds_path=dev_preds_out,
         )
     except (FileNotFoundError, ValueError, RuntimeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -813,15 +942,7 @@ def main(argv: list[str] | None = None) -> int:
         f"Submission     : {summary['artifacts']['submission']} "
         f"({val['rows']} rows, {val['skus']} SKUs)"
     )
-    eval_label = val.get("evaluate_script", DEFAULT_EVALUATE_SCRIPT)
-    if val["official_check"] == "passed":
-        detail = f" — {val['official_output']}" if val.get("official_output") else ""
-        print(f"Official check : PASSED ({eval_label} --check-only){detail}")
-    else:
-        print(
-            f"Official check : SKIPPED (evaluator not found at {eval_label}; "
-            "pass --require-official-check to enforce official validation)"
-        )
+    _print_official_check(val)
     if summary["dev_holdout"] is not None:
         dh = summary["dev_holdout"]
         hb, ha = dh["holdout_before"], dh["holdout_after"]
@@ -844,6 +965,33 @@ def main(argv: list[str] | None = None) -> int:
             f"Uncertainty    : min={u['min_score']:.2f}, median={u['median_score']:.2f}, "
             f"max={u['max_score']:.2f}, unseen={u['n_unseen']}/{u['n_scored_skus']}"
         )
+
+    if run_default_dev:
+        metrics_dir = Path(args.calibration_out).parent
+        if args.dev_truth is not None:
+            print(
+                "metrics_final  : SKIPPED (custom --dev-truth; write_metrics_final.py scores against "
+                "<data-dir>/dev_truth.csv)"
+            )
+            return 0
+        if Path(dev_holdout_out).parent != metrics_dir or Path(dev_preds_out).parent != metrics_dir:
+            print(
+                "metrics_final  : SKIPPED (calibration, dev holdout and dev predictions must share one "
+                "folder for write_metrics_final.py)"
+            )
+            return 0
+        import write_metrics_final  # lazy: write_metrics_final imports run
+
+        metrics_argv = [
+            "--artifacts-dir", str(metrics_dir),
+            "--submission", str(summary["artifacts"]["submission"]),
+        ]
+        if args.data_dir is not None:
+            metrics_argv += ["--data-dir", str(args.data_dir)]
+        rc = write_metrics_final.main(metrics_argv)
+        if rc != 0:
+            print("ERROR: write_metrics_final.py failed; see message above.", file=sys.stderr)
+            return rc
     return 0
 
 
