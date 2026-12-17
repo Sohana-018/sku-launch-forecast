@@ -118,11 +118,27 @@ def _pretty_driver_label(name: str) -> str:
 
 
 @st.cache_resource(show_spinner=False)
+def _load_calibration_and_ratios() -> tuple[dict, dict]:
+    """Load calibration JSON and buy-ratio artifact without unpickling sklearn trees."""
+    cal = predict_mod.load_calibration_artifact()
+    ratios = predict_mod.load_buy_ratios()
+    return cal, ratios
+
+
+@st.cache_resource(show_spinner=False)
+def _try_load_model_bundle() -> dict | None:
+    """Load saved model bundle, returning None if missing or incompatible with installed scikit-learn."""
+    try:
+        return predict_mod.load_model_bundle()
+    except (TypeError, ValueError, AttributeError, ModuleNotFoundError, FileNotFoundError, OSError, EOFError):
+        return None
+
+
+@st.cache_resource(show_spinner=False)
 def _load_bundle_and_ratios() -> tuple[dict, dict, dict]:
     """Load saved model bundle, calibration JSON, and buy-ratio artifact."""
     bundle = predict_mod.load_model_bundle()
-    cal = predict_mod.load_calibration_artifact()
-    ratios = predict_mod.load_buy_ratios()
+    cal, ratios = _load_calibration_and_ratios()
     return bundle, cal, ratios
 
 
@@ -155,7 +171,7 @@ def _run_live_data_or_fallback(data_dir_str: str) -> dict[str, object]:
     """Load live data from DATA_DIR when present, falling back cleanly to committed artifacts."""
     data_dir = Path(data_dir_str)
     static = _load_static_artifacts()
-    bundle, cal, ratios = _load_bundle_and_ratios()
+    cal, ratios = _load_calibration_and_ratios()
 
     new_skus_path = data_dir / "new_skus.csv"
     if new_skus_path.is_file():
@@ -168,18 +184,24 @@ def _run_live_data_or_fallback(data_dir_str: str) -> dict[str, object]:
                 on="sku_id",
                 how="left",
             )
-        preds_df, details_df = predict_mod.predict_with_details(
-            new_skus_df=new_skus_df,
-            model_bundle=bundle,
-            calibration_offset=float(cal["offset"]),
-            mode=MODE,
-            expected_skus=len(new_skus_df),
-        )
         if data_dir.parent.name == "pack":
             src_label = f"{data_dir.parent.name}/{data_dir.name}"
         else:
             src_label = data_dir.name or str(data_dir)
-        source_mode = f"Live inference ({src_label})"
+        bundle = _try_load_model_bundle()
+        if bundle is not None:
+            preds_df, details_df = predict_mod.predict_with_details(
+                new_skus_df=new_skus_df,
+                model_bundle=bundle,
+                calibration_offset=float(cal["offset"]),
+                mode=MODE,
+                expected_skus=len(new_skus_df),
+            )
+            source_mode = f"Live inference ({src_label})"
+        else:
+            preds_df = static["submission_df"]
+            details_df = None
+            source_mode = f"Precomputed artifacts + {src_label} data"
     else:
         new_skus_df = None
         preds_df = static["submission_df"]
@@ -759,7 +781,14 @@ def main() -> None:
     st.title("New SKU Launch Demand Forecast")
     st.caption("8-week cold-start demand forecasting, uncertainty diagnostics, and buy-quantity decisions")
 
-    data_dir_str = os.environ.get("R4_DATA") or str(data_mod.DATA_DIR)
+    if os.environ.get("R4_DATA"):
+        data_dir_str = os.environ["R4_DATA"]
+    elif (data_mod.DATA_DIR / "new_skus.csv").is_file() or (data_mod.DATA_DIR / "dev_truth.csv").is_file():
+        data_dir_str = str(data_mod.DATA_DIR)
+    elif (ROOT_DIR / "pack" / "data" / "new_skus.csv").is_file():
+        data_dir_str = str(ROOT_DIR / "pack" / "data")
+    else:
+        data_dir_str = str(data_mod.DATA_DIR)
     ctx = _run_live_data_or_fallback(data_dir_str)
     summary_df, p50_reconciled = _build_sku_summary(ctx)
 

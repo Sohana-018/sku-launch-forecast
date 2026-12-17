@@ -94,3 +94,43 @@ def test_reconcile_dev_costs_requires_matching_skus():
     mismatched_truth = truth[truth["sku_id"] != first_sku].copy()
     bad = app_mod._reconcile_dev_costs(mismatched_truth, base, model)
     assert bad["costs_reconciled"] is False
+
+
+def test_app_falls_back_when_model_bundle_raises_typeerror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    live_dir = tmp_path / "live_data"
+    live_dir.mkdir()
+    sub_df = pd.read_csv(ROOT.parent / "submission" / "R4_predictions.csv", dtype={"sku_id": str})
+    first_sku = sub_df["sku_id"].iloc[0]
+    pd.DataFrame(
+        [
+            {
+                "sku_id": first_sku,
+                "sku_name": "Sample SKU",
+                "category": "apparel",
+                "sub_category": "kurtas",
+                "colour": "Blue",
+                "material": "Cotton",
+                "price_inr": 999.0,
+                "price_band": "mid",
+                "brand_tier": "national_brand",
+                "launch_date": "2026-07-06",
+                "launch_month": 7,
+                "marketing_spend_flag": 1,
+            }
+        ]
+    ).to_csv(live_dir / "new_skus.csv", index=False)
+
+    monkeypatch.setenv("R4_DATA", str(live_dir))
+    monkeypatch.setattr(
+        app_mod.predict_mod,
+        "load_model_bundle",
+        lambda *a, **kw: (_ for _ in ()).throw(TypeError("__cinit__() takes exactly 3 positional arguments (4 given)")),
+    )
+    app_mod._try_load_model_bundle.clear()
+    app_mod._run_live_data_or_fallback.clear()
+
+    at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60).run()
+    assert not at.exception
+    assert not at.error
+    metric_map = {m.label: m.value for m in at.metric}
+    assert metric_map["Forecasted SKUs"] == "150"
