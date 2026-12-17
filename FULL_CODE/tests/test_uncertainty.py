@@ -167,3 +167,201 @@ def test_missing_predictions_returns_partial_without_renormalising():
     )
     assert np.isclose(row["unsure_score"], expected_score, rtol=0.0, atol=1e-12)
     assert 0.0 <= row["unsure_score"] <= 70.0
+
+
+def test_naive_order_fallback_excludes_prehistory_and_never_nan():
+    hist, sales = _make_history_and_sales(identical_sales=False)
+    # _make_history_and_sales creates 6 'apparel' + 'mid' SKUs with 8-week totals: 480, 720, 960, 1200, 1440, 1680 (mean=1080)
+    # Add 2 'apparel' + 'premium' SKUs (< 3 -> falls back to 'apparel' category average)
+    # Add 1 pre-history 'apparel' + 'premium' SKU (launch_date < 2023-07-03 -> must be excluded!)
+    extra_hist = pd.DataFrame([
+        {
+            "sku_id": "H-P1",
+            "sku_name": "Kurta P1",
+            "category": "apparel",
+            "sub_category": "kurtas",
+            "colour": "Black",
+            "material": "Cotton",
+            "price_inr": 3000,
+            "price_band": "premium",
+            "brand_tier": "premium_brand",
+            "launch_date": "2024-01-01",
+            "launch_month": 1,
+            "marketing_spend_flag": 1,
+        },
+        {
+            "sku_id": "H-P2",
+            "sku_name": "Kurta P2",
+            "category": "apparel",
+            "sub_category": "kurtas",
+            "colour": "White",
+            "material": "Cotton",
+            "price_inr": 3200,
+            "price_band": "premium",
+            "brand_tier": "premium_brand",
+            "launch_date": "2024-01-01",
+            "launch_month": 1,
+            "marketing_spend_flag": 1,
+        },
+        {
+            "sku_id": "H-PRE",
+            "sku_name": "Kurta Pre",
+            "category": "apparel",
+            "sub_category": "kurtas",
+            "colour": "White",
+            "material": "Cotton",
+            "price_inr": 3500,
+            "price_band": "premium",
+            "brand_tier": "premium_brand",
+            "launch_date": "2023-01-02",
+            "launch_month": 1,
+            "marketing_spend_flag": 1,
+        },
+    ])
+    extra_sales_rows = []
+    for sid, launch_str, wk_tot in [
+        ("H-P1", "2024-01-01", 300),
+        ("H-P2", "2024-01-01", 300),
+        ("H-PRE", "2023-01-02", 60000),
+    ]:
+        base = pd.Timestamp(launch_str)
+        for wk in range(1, 9):
+            ws = (base + pd.Timedelta(days=7 * (wk - 1))).strftime("%Y-%m-%d")
+            for cl in CLUSTERS:
+                extra_sales_rows.append({
+                    "sku_id": sid,
+                    "week_start": ws,
+                    "cluster_id": cl,
+                    "units_sold": wk_tot // len(CLUSTERS),
+                })
+
+    full_hist = pd.concat([hist, extra_hist], ignore_index=True)
+    full_sales = pd.concat([sales, pd.DataFrame(extra_sales_rows)], ignore_index=True)
+
+    # Exact (apparel, mid) has 6 SKUs >= 3 -> mean of 480, 720, 960, 1200, 1440, 1680 = 1080
+    mid_val = uncertainty.naive_order("apparel", "mid", history_df=full_hist, weekly_sales_df=full_sales)
+    assert np.isfinite(mid_val)
+    assert np.isclose(mid_val, 1080.0, rtol=0.0, atol=1e-12)
+
+    # (apparel, premium) has only 2 eligible SKUs (H-PRE excluded!) -> falls back to apparel category average:
+    # (480 + 720 + 960 + 1200 + 1440 + 1680 + 2400 + 2400) / 8 = 1410.0
+    prem_val = uncertainty.naive_order("apparel", "premium", history_df=full_hist, weekly_sales_df=full_sales)
+    assert np.isfinite(prem_val)
+    assert np.isclose(prem_val, 1410.0, rtol=0.0, atol=1e-12)
+
+    # Unseen category -> still returns a finite number, never NaN
+    unseen_val = uncertainty.naive_order("luggage", "mid", history_df=full_hist, weekly_sales_df=full_sales)
+    assert np.isfinite(unseen_val)
+    assert unseen_val >= 0.0
+
+    # Empty history -> returns 0.0, never NaN
+    empty_val = uncertainty.naive_order("apparel", "mid", history_df=full_hist.iloc[0:0], weekly_sales_df=full_sales.iloc[0:0])
+    assert np.isfinite(empty_val)
+    assert empty_val == 0.0
+
+
+def test_least_confident_reasons_differ_and_no_nan_or_none(tmp_path, capsys):
+    hist, sales = _make_history_and_sales()
+    new_df = pd.DataFrame([
+        _make_new_sku("N-SEEN", colour="Black", material="Cotton"),
+        _make_new_sku("N-COL", colour="Lilac", material="Cotton"),
+        _make_new_sku("N-MAT", colour="Black", material="Velvet"),
+        _make_new_sku("N-BOTH", colour="Lilac", material="Velvet"),
+    ])
+    preds = _make_predictions({
+        "N-SEEN": (10.0, 20.0, 25.0),
+        "N-COL": (10.0, 20.0, 40.0),
+        "N-MAT": (10.0, 20.0, 60.0),
+        "N-BOTH": (10.0, 20.0, 90.0),
+    })
+
+    top_n, all_scores, is_partial = uncertainty.least_confident(
+        n=3,
+        new_skus_df=new_df,
+        history_df=hist,
+        weekly_sales_df=sales,
+        predictions_df=preds,
+        return_all=True,
+    )
+    out_text = capsys.readouterr().out
+    assert "range width included" in out_text
+    assert is_partial is False
+    assert len(top_n) == 3
+
+    for _, r in all_scores.iterrows():
+        r1, r2 = str(r["reason_1"]), str(r["reason_2"])
+        assert r1 != r2
+        for txt in (r1, r2):
+            assert "NaN" not in txt
+            assert "nan" not in txt.lower().split()
+            assert "None" not in txt
+
+    # Missing predictions prints "range width not included" and still produces valid distinct reasons
+    missing_pred = tmp_path / "missing.csv"
+    top_partial = uncertainty.least_confident(
+        n=2,
+        new_skus_df=new_df,
+        history_df=hist,
+        weekly_sales_df=sales,
+        predictions_path=missing_pred,
+    )
+    out_partial = capsys.readouterr().out
+    assert "range width not included" in out_partial
+    assert len(top_partial) == 2
+    for _, r in top_partial.iterrows():
+        assert r["reason_1"] != r["reason_2"]
+        assert "NaN" not in r["reason_1"] and "None" not in r["reason_1"]
+        assert "NaN" not in r["reason_2"] and "None" not in r["reason_2"]
+
+
+def test_unseen_gt_zero_always_included_in_reasons():
+    # Make distance, disagreement, and range_width all huge so unseen (0.20*0.5 = 0.10)
+    # is smaller than all three other weighted components, yet must still appear in the two reasons.
+    hist, sales = _make_history_and_sales(identical_sales=False)
+    new_df = pd.DataFrame([
+        _make_new_sku("N-BASE", colour="Black", material="Cotton"),
+        {
+            **_make_new_sku("N-UNSEEN-MAT", colour="Black", material="Tencel Lyocell"),
+            "price_inr": 5000,
+            "price_band": "premium",
+            "brand_tier": "premium_brand",
+        },
+        {
+            **_make_new_sku("N-UNSEEN-COL", colour="Teal", material="Cotton"),
+            "price_inr": 5000,
+            "price_band": "premium",
+            "brand_tier": "premium_brand",
+        },
+        {
+            **_make_new_sku("N-UNSEEN-BOTH", colour="Teal", material="Tencel Lyocell"),
+            "price_inr": 5000,
+            "price_band": "premium",
+            "brand_tier": "premium_brand",
+        },
+    ])
+    preds = _make_predictions({
+        "N-BASE": (10.0, 20.0, 21.0),
+        "N-UNSEEN-MAT": (0.0, 10.0, 100.0),
+        "N-UNSEEN-COL": (0.0, 10.0, 100.0),
+        "N-UNSEEN-BOTH": (0.0, 10.0, 100.0),
+    })
+
+    top_all = uncertainty.least_confident(
+        n=10,
+        new_skus_df=new_df,
+        history_df=hist,
+        weekly_sales_df=sales,
+        predictions_df=preds,
+    ).set_index("sku_id")
+
+    for sid, expected_phrase in [
+        ("N-UNSEEN-MAT", "The material Tencel Lyocell has never been sold before"),
+        ("N-UNSEEN-COL", "The colour Teal has never been sold before"),
+        ("N-UNSEEN-BOTH", "The colour Teal and material Tencel Lyocell have never been sold before"),
+    ]:
+        row = top_all.loc[sid]
+        reasons = {row["reason_1"], row["reason_2"]}
+        assert expected_phrase in reasons
+        assert row["reason_1"] != row["reason_2"]
+        # Other reason must come from the largest remaining component (range_width here: 0 to 800 units)
+        assert "The forecast range is wide: 0 to 800 units" in reasons

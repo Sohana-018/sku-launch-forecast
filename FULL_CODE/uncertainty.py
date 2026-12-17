@@ -1,4 +1,4 @@
-"""Compute cold-start uncertainty scores (0-100) for new SKUs."""
+"""Compute cold-start uncertainty scores (0-100), naive baseline orders, and explanations."""
 
 from __future__ import annotations
 
@@ -13,7 +13,13 @@ ROOT = CODE_ROOT.parent
 if str(CODE_ROOT) not in sys.path:
     sys.path.insert(0, str(CODE_ROOT))
 
-from config import DAYS_PER_WEEK, HORIZON, K_NEIGHBOURS, UNCERTAINTY_WEIGHTS  # noqa: E402
+from config import (  # noqa: E402
+    DAYS_PER_WEEK,
+    HORIZON,
+    K_NEIGHBOURS,
+    MIN_LAUNCH_DATE,
+    UNCERTAINTY_WEIGHTS,
+)
 from similarity import (  # noqa: E402
     _clean_material,
     features,
@@ -23,9 +29,12 @@ from similarity import (  # noqa: E402
     normalise_colour,
 )
 
+MIN_NAIVE_GROUP = 3
+DEFAULT_LEAST_CONFIDENT_N = 10
+
 
 def _resolve_data_dir() -> Path:
-    for candidate in (ROOT / "data", ROOT / "pack" / "data"):
+    for candidate in (ROOT / "data", ROOT / "pack" / "data", CODE_ROOT / "data"):
         required = ("sku_attributes_history.csv", "weekly_sales_history.csv", "new_skus.csv")
         if all((candidate / name).exists() for name in required):
             return candidate
@@ -37,14 +46,19 @@ def _compute_eight_week_totals(
     weekly_sales_df: pd.DataFrame,
 ) -> pd.Series:
     """Return 8-week national unit totals indexed by sku_id for full-launch SKUs."""
+    eligible_hist = history_df
+    if "launch_date" in history_df.columns:
+        launch_dt = pd.to_datetime(history_df["launch_date"])
+        eligible_hist = history_df[launch_dt >= pd.Timestamp(MIN_LAUNCH_DATE)]
+
     sales = weekly_sales_df.copy()
     if "week_number" not in sales.columns:
-        merged = sales.merge(history_df[["sku_id", "launch_date"]], on="sku_id", how="inner")
+        merged = sales.merge(eligible_hist[["sku_id", "launch_date"]], on="sku_id", how="inner")
         merged["week_number"] = (
             pd.to_datetime(merged["week_start"]) - pd.to_datetime(merged["launch_date"])
         ).dt.days // DAYS_PER_WEEK + 1
     else:
-        merged = sales.copy()
+        merged = sales[sales["sku_id"].isin(set(eligible_hist["sku_id"]))].copy()
 
     merged = merged[merged["week_number"].between(1, HORIZON)]
     unit_col = "units_sold" if "units_sold" in merged.columns else "national_units"
@@ -53,6 +67,42 @@ def _compute_eight_week_totals(
     valid_ids = wk_counts[wk_counts == HORIZON].index
     nat_full = nat[nat["sku_id"].isin(valid_ids)]
     return nat_full.groupby("sku_id")[unit_col].sum().astype(float)
+
+
+def naive_order(
+    category: str,
+    price_band: str,
+    history_df: pd.DataFrame | None = None,
+    weekly_sales_df: pd.DataFrame | None = None,
+) -> float:
+    """Return average 8-week national total units for (category, price_band) from eligible history."""
+    if history_df is None or weekly_sales_df is None:
+        data_dir = _resolve_data_dir()
+        if history_df is None:
+            history_df = pd.read_csv(data_dir / "sku_attributes_history.csv")
+        if weekly_sales_df is None:
+            weekly_sales_df = pd.read_csv(data_dir / "weekly_sales_history.csv")
+
+    totals_by_sku = _compute_eight_week_totals(history_df, weekly_sales_df)
+    eligible = history_df[history_df["sku_id"].isin(totals_by_sku.index)].copy()
+    if eligible.empty:
+        return 0.0
+    eligible["total_units"] = eligible["sku_id"].map(totals_by_sku).astype(float)
+
+    cat_mask = eligible["category"].astype(str).str.strip() == str(category).strip()
+    band_mask = eligible["price_band"].astype(str).str.strip() == str(price_band).strip()
+    group = eligible.loc[cat_mask & band_mask, "total_units"]
+
+    if len(group) >= MIN_NAIVE_GROUP:
+        val = float(group.mean())
+    else:
+        cat_group = eligible.loc[cat_mask, "total_units"]
+        if len(cat_group) > 0:
+            val = float(cat_group.mean())
+        else:
+            val = float(eligible["total_units"].mean())
+
+    return val if np.isfinite(val) else 0.0
 
 
 def _raw_disagreement(totals: np.ndarray) -> float:
@@ -134,8 +184,10 @@ def unsure_score(
             .reindex(new_skus_df["sku_id"])
             .fillna(0.0)
         )
-        spread = (pred_tot["p90"] - pred_tot["p10"]).to_numpy(dtype=float)
+        p10_tot = pred_tot["p10"].to_numpy(dtype=float)
         p50_tot = pred_tot["p50"].to_numpy(dtype=float)
+        p90_tot = pred_tot["p90"].to_numpy(dtype=float)
+        spread = p90_tot - p10_tot
         denom = np.maximum(p50_tot, 1.0)
         raw_widths = np.where(p50_tot < 1.0, spread, spread / denom)
         raw_widths = np.nan_to_num(raw_widths, nan=0.0, posinf=0.0, neginf=0.0)
@@ -146,6 +198,9 @@ def unsure_score(
         else:
             width_scaled = np.zeros_like(raw_widths)
     else:
+        p10_tot = np.zeros(len(new_skus_df), dtype=float)
+        p50_tot = np.zeros(len(new_skus_df), dtype=float)
+        p90_tot = np.zeros(len(new_skus_df), dtype=float)
         width_scaled = np.zeros(len(new_skus_df), dtype=float)
 
     rows = []
@@ -159,7 +214,8 @@ def unsure_score(
             pool_sku_ids=pool_ids,
         )
         nearest_dist = float(dists[0])
-        raw_dis = _raw_disagreement(pool_totals[idx])
+        nbr_totals = pool_totals[idx]
+        raw_dis = _raw_disagreement(nbr_totals)
 
         c_dist = _percentile_scale(nearest_dist, loo_dists)
         c_dis = _percentile_scale(raw_dis, loo_disagree)
@@ -176,6 +232,8 @@ def unsure_score(
 
         rows.append({
             "sku_id": sku["sku_id"],
+            "sku_name": sku.get("sku_name", ""),
+            "category": sku["category"],
             "sub_category": sku["sub_category"],
             "price_band": sku["price_band"],
             "colour": sku["colour"],
@@ -190,6 +248,12 @@ def unsure_score(
             "unseen_material": unseen_mat,
             "nearest_dist": nearest_dist,
             "raw_disagreement": raw_dis,
+            "n_neighbours_used": int(len(nbr_totals)),
+            "nbr_min_units": float(np.min(nbr_totals)) if len(nbr_totals) else 0.0,
+            "nbr_max_units": float(np.max(nbr_totals)) if len(nbr_totals) else 0.0,
+            "pred_p10_total": float(p10_tot[pos]),
+            "pred_p50_total": float(p50_tot[pos]),
+            "pred_p90_total": float(p90_tot[pos]),
         })
 
     out = pd.DataFrame(rows)
@@ -198,38 +262,190 @@ def unsure_score(
     return out, is_partial
 
 
-def main() -> None:
-    data_dir = _resolve_data_dir()
-    history_df = pd.read_csv(data_dir / "sku_attributes_history.csv")
-    weekly_sales_df = pd.read_csv(data_dir / "weekly_sales_history.csv")
-    new_skus_df = pd.read_csv(data_dir / "new_skus.csv")
+def _format_reason(component: str, row: pd.Series) -> str:
+    """Format one plain-English reason with real numbers for a scored SKU row."""
+    if component == "distance":
+        pct = int(round(100.0 * float(row["distance"])))
+        if pct > 0:
+            return f"Its closest past product is further away than {pct}% of past launches"
+        return f"Its closest past product is at distance {float(row['nearest_dist']):.2f} among past launches"
 
-    pred_path = ROOT / "submission" / "R4_predictions.csv"
-    if pred_path.exists():
-        predictions_df = pd.read_csv(pred_path)
-    else:
-        predictions_df = None
-        print("range width not included (partial score)")
+    if component == "disagreement":
+        k_used = int(row["n_neighbours_used"])
+        lo = int(round(float(row["nbr_min_units"])))
+        hi = int(round(float(row["nbr_max_units"])))
+        return f"The {k_used} similar products sold between {lo:,} and {hi:,} units in 8 weeks"
 
-    scores, is_partial = unsure_score(
-        new_skus_df, history_df, weekly_sales_df, predictions_df=predictions_df
+    if component == "range_width":
+        lo = int(round(float(row["pred_p10_total"])))
+        hi = int(round(float(row["pred_p90_total"])))
+        return f"The forecast range is wide: {lo:,} to {hi:,} units"
+
+    col = str(row["colour"]) if pd.notna(row["colour"]) else "unknown"
+    mat = str(row["material"]) if pd.notna(row["material"]) else "unknown"
+    unseen_col = bool(row["unseen_colour"])
+    unseen_mat = bool(row["unseen_material"])
+    if unseen_col and unseen_mat:
+        return f"The colour {col} and material {mat} have never been sold before"
+    if unseen_col:
+        return f"The colour {col} has never been sold before"
+    if unseen_mat:
+        return f"The material {mat} has never been sold before"
+    return f"Both colour {col} and material {mat} matched 0 unseen attributes"
+
+
+def _two_reasons(row: pd.Series, is_partial: bool) -> tuple[str, str]:
+    """Select two distinct plain-English reasons; always include unseen when unseen > 0."""
+    others = ["distance", "disagreement"]
+    if not is_partial:
+        others.append("range_width")
+    others_ranked = sorted(
+        others,
+        key=lambda comp: float(UNCERTAINTY_WEIGHTS[comp]) * float(row[comp]),
+        reverse=True,
     )
-    s = scores["unsure_score"]
-    print(f"\nScore distribution (150 SKUs, is_partial={is_partial}): min={s.min():.2f}, median={s.median():.2f}, max={s.max():.2f}")
 
-    unseen = scores[scores["unseen"] > 0][
-        ["rank", "sku_id", "sub_category", "colour", "material", "unseen", "unsure_score"]
-    ]
-    print(f"\nUnseen colour/material SKUs ({len(unseen)}):")
-    print(unseen.to_string(index=False))
-    in_top20 = int((unseen["rank"] <= 20).sum())
-    print(f"Unseen SKUs in top 20: {in_top20}/{len(unseen)}")
+    if float(row["unseen"]) > 0.0:
+        best_other = others_ranked[0]
+        unseen_w = float(UNCERTAINTY_WEIGHTS["unseen"]) * float(row["unseen"])
+        other_w = float(UNCERTAINTY_WEIGHTS[best_other]) * float(row[best_other])
+        pair = ("unseen", best_other) if unseen_w >= other_w else (best_other, "unseen")
+        return _format_reason(pair[0], row), _format_reason(pair[1], row)
 
-    print("\nTop 10 highest-uncertainty SKUs:")
-    top10 = scores.head(10)[
-        ["rank", "sku_id", "sub_category", "colour", "material", "distance", "disagreement", "range_width", "unseen", "unsure_score"]
+    candidates = [*others, "unseen"]
+    ranked = sorted(
+        candidates,
+        key=lambda comp: float(UNCERTAINTY_WEIGHTS[comp]) * float(row[comp]),
+        reverse=True,
+    )
+    return _format_reason(ranked[0], row), _format_reason(ranked[1], row)
+
+
+def least_confident(
+    n: int = DEFAULT_LEAST_CONFIDENT_N,
+    new_skus_df: pd.DataFrame | None = None,
+    history_df: pd.DataFrame | None = None,
+    weekly_sales_df: pd.DataFrame | None = None,
+    predictions_df: pd.DataFrame | None = None,
+    predictions_path: str | Path | None = None,
+    k: int = K_NEIGHBOURS,
+    return_all: bool = False,
+):
+    """Return the n new SKUs with highest uncertainty score and two plain-English reasons each."""
+    if history_df is None or weekly_sales_df is None or new_skus_df is None:
+        data_dir = _resolve_data_dir()
+        if history_df is None:
+            history_df = pd.read_csv(data_dir / "sku_attributes_history.csv")
+        if weekly_sales_df is None:
+            weekly_sales_df = pd.read_csv(data_dir / "weekly_sales_history.csv")
+        if new_skus_df is None:
+            new_skus_df = pd.read_csv(data_dir / "new_skus.csv")
+
+    if predictions_df is None:
+        pred_file = Path(predictions_path) if predictions_path is not None else ROOT / "submission" / "R4_predictions.csv"
+        if pred_file.exists():
+            predictions_df = pd.read_csv(pred_file)
+            print("range width included")
+        else:
+            print("range width not included")
+    else:
+        print("range width included")
+
+    all_scores, is_partial = unsure_score(
+        new_skus_df=new_skus_df,
+        history_df=history_df,
+        weekly_sales_df=weekly_sales_df,
+        predictions_df=predictions_df,
+        k=k,
+    )
+
+    reasons = [_two_reasons(row, is_partial) for _, row in all_scores.iterrows()]
+    all_scores["reason_1"] = [r[0] for r in reasons]
+    all_scores["reason_2"] = [r[1] for r in reasons]
+
+    top_n = all_scores.head(n).copy().reset_index(drop=True)
+    if return_all:
+        return top_n, all_scores, is_partial
+    return top_n
+
+
+def write_least_confident_outputs(
+    top_n: pd.DataFrame,
+    all_scores: pd.DataFrame,
+    is_partial: bool,
+    output_dir: str | Path = CODE_ROOT / "outputs",
+) -> tuple[Path, Path]:
+    """Write outputs/least_confident_10.csv and outputs/least_confident_10.md."""
+    out_dir = Path(output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    csv_path = out_dir / "least_confident_10.csv"
+    md_path = out_dir / "least_confident_10.md"
+
+    csv_cols = [
+        "rank",
+        "sku_id",
+        "sku_name",
+        "category",
+        "sub_category",
+        "price_band",
+        "colour",
+        "material",
+        "unsure_score",
+        "distance",
+        "disagreement",
+        "range_width",
+        "unseen",
+        "reason_1",
+        "reason_2",
+        "is_partial",
     ]
-    print(top10.to_string(index=False))
+    top_n[csv_cols].to_csv(csv_path, index=False)
+
+    status_line = "range width not included" if is_partial else "range width included"
+    lines = [
+        status_line,
+        "",
+        f"# Least-Confident New SKUs (Top {len(top_n)})",
+        "",
+        "| Rank | SKU ID | Sub-Category | Price Band | Colour | Material | Score | Reason 1 | Reason 2 |",
+        "|---:|---|---|---|---|---|---:|---|---|",
+    ]
+    for _, r in top_n.iterrows():
+        lines.append(
+            f"| {int(r['rank'])} | {r['sku_id']} | {r['sub_category']} | {r['price_band']} | "
+            f"{r['colour']} | {r['material']} | {r['unsure_score']:.2f} | {r['reason_1']} | {r['reason_2']} |"
+        )
+
+    unseen_rows = all_scores[all_scores["unseen"] > 0]
+    lines.extend([
+        "",
+        "## Never-seen colour or material",
+        "",
+        "These products look closer to past ones than they really are, so they are flagged separately.",
+        "",
+        "| Rank | SKU ID | Sub-Category | Colour | Material | Score |",
+        "|---:|---|---|---|---|---:|",
+    ])
+    for _, r in unseen_rows.iterrows():
+        lines.append(
+            f"| {int(r['rank'])} | {r['sku_id']} | {r['sub_category']} | "
+            f"{r['colour']} | {r['material']} | {r['unsure_score']:.2f} |"
+        )
+    lines.append("")
+
+    md_path.write_text("\n".join(lines), encoding="utf-8")
+    return csv_path, md_path
+
+
+def main() -> None:
+    top_n, all_scores, is_partial = least_confident(n=DEFAULT_LEAST_CONFIDENT_N, return_all=True)
+    csv_path, md_path = write_least_confident_outputs(top_n, all_scores, is_partial)
+
+    s = all_scores["unsure_score"]
+    print(f"\nScore distribution ({len(all_scores)} SKUs, is_partial={is_partial}): "
+          f"min={s.min():.2f}, median={s.median():.2f}, max={s.max():.2f}")
+    print(f"Wrote {csv_path} and {md_path}")
+    print(top_n[["rank", "sku_id", "sub_category", "unsure_score", "reason_1", "reason_2"]].to_string(index=False))
 
 
 if __name__ == "__main__":
