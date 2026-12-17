@@ -120,6 +120,6 @@ Evaluated strictly on the **107-SKU holdout** (`dev_truth.csv`) with the trainin
 
 | Metric | Value |
 | :--- | :---: |
-| **WAPE** | **41.1%** |
-| **P10–P90 Coverage** | **78.6%** |
-| **Primary Score** | **0.6740** |
+| **WAPE** | **41.0%** |
+| **P10–P90 Coverage** | **78.9%** |
+| **Primary Score** | **0.6747** |

@@ -35,12 +35,12 @@ def test_app_renders_cleanly_without_pack_data_or_rupee_signs(tmp_path: Path, mo
 
     metric_map = {m.label: m.value for m in at.metric}
     assert metric_map["Forecasted SKUs"] == "150"
-    assert metric_map["Expected demand (units)"] == "335,212"
-    assert metric_map["Recommended buy (units)"] == "415,180"
+    assert metric_map["Expected demand (units)"] == "336,155"
+    assert metric_map["Recommended buy (units)"] == "414,799"
     assert metric_map["Low-Confidence SKUs"] == "33"
-    assert metric_map["Model WAPE"] == "0.4109"
-    assert metric_map["Model Coverage"] == "78.62%"
-    assert metric_map["Primary Score"] == "0.6740"
+    assert metric_map["Model WAPE"] == "0.4104"
+    assert metric_map["Model Coverage"] == "78.86%"
+    assert metric_map["Primary Score"] == "0.6747"
     # Without dev_truth.csv, money/cost metrics are left out cleanly
     assert "Baseline Cost" not in metric_map
     assert "Our Model Cost" not in metric_map

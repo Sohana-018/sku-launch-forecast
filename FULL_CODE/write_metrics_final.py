@@ -39,13 +39,13 @@ DECIMALS = 4
 
 CONFIDENCE_FALLBACK_TEST = {
     "source": (
-        "Measured on 2026-12-17 from two full run.py runs (branch C/low-conf-check), identical "
-        "except for --confidence-fallback; metrics are dev holdout 'holdout_after' and the same "
+        "Measured on 2026-12-17 from two full run.py runs (branch C/tie-fix, after the stable "
+        "neighbour tie-break), identical except for --confidence-fallback; metrics are dev holdout 'holdout_after' and the same "
         "calibrate.interval_metrics() on the low-confidence dev SKUs only. Hard-coded, not recomputed."
     ),
-    "overall_primary_score": {"off": 0.6740, "on": 0.6710},
-    "low_conf_subset": {"n_dev_skus": 15, "primary_score": {"off": 0.6977, "on": 0.6125}},
-    "q": {"off": 0.037665, "on": 0.097805},
+    "overall_primary_score": {"off": 0.6747, "on": 0.6704},
+    "low_conf_subset": {"n_dev_skus": 15, "primary_score": {"off": 0.6989, "on": 0.6145}},
+    "q": {"off": 0.036941, "on": 0.099699},
     "decision": "off",
 }
 
