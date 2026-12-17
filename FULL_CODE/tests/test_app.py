@@ -35,8 +35,8 @@ def test_app_renders_cleanly_without_pack_data_or_rupee_signs(tmp_path: Path, mo
 
     metric_map = {m.label: m.value for m in at.metric}
     assert metric_map["Forecasted SKUs"] == "150"
-    assert metric_map["8-Week P50 Demand"] == "335,212 units"
-    assert metric_map["Recommended Buy"] == "415,180 units"
+    assert metric_map["Expected demand (units)"] == "335,212"
+    assert metric_map["Recommended buy (units)"] == "415,180"
     assert metric_map["Low-Confidence SKUs"] == "33"
     assert metric_map["Model WAPE"] == "0.4109"
     assert metric_map["Model Coverage"] == "78.62%"
@@ -50,14 +50,23 @@ def test_app_renders_cleanly_without_pack_data_or_rupee_signs(tmp_path: Path, mo
     top10_rendered = at.dataframe[0].value
     assert list(top10_rendered["sku_id"]) == list(lc_expected["sku_id"])
 
-    # No invented currency symbol anywhere in rendered widgets
+    # Enforce cleaned wording across all rendered widgets
     all_text = [
+        *(str(x.value) for x in at.title),
+        *(str(x.value) for x in at.subheader),
         *(str(x.value) for x in at.metric),
         *(str(x.value) for x in at.markdown),
         *(str(x.value) for x in at.caption),
         *(str(x.value) for x in at.info),
     ]
-    assert not any("₹" in txt for txt in all_text)
+    joined = "\n".join(all_text)
+    assert "₹" not in joined
+    assert "Mode: FINAL" not in joined
+    assert "Unsure Score" not in joined
+    assert "📊" not in joined
+    assert "Stockout cost = 200" in joined
+    assert "Leftover cost = 80" in joined
+    assert "Uncertainty" in joined
 
     # Interactive override button records an override row
     at.button[0].click().run()
