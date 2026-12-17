@@ -148,3 +148,5 @@ Truth is aggregated to national by `groupby(["sku_id", "week_number"])["actual_u
   - `total_buy(low, high, ratio=CRITICAL_RATIO) -> int`: takes plain numpy arrays `low` and `high` of any length and returns the summed integer total buy across the horizon.
 - **`explain.py`** (`PLAIN_NAMES`, `plain_names(series)`):
   - `drivers(p50_model, X_new, columns, top_n=TOP_N_DRIVERS) -> pd.Series`: computes mean SHAP values for `p50_model` over `X_new` via `shap.TreeExplainer`, sorted by absolute value descending and truncated to `top_n`.
+- **`uncertainty.py`**:
+  - `naive_order(category, price_band) = average 8-week total units (national, 6 clusters summed) of past SKUs in the same category and price_band, history only, SKUs with fully visible first 8 weeks only; fewer than 3 SKUs falls back to the category average.`
