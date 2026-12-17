@@ -25,9 +25,40 @@ Given product attributes (`category`, `sub_category`, `colour`, `material`, `pri
 
 ---
 
+## Setup
+
+Use **Python 3.13**. From the repo root, create and activate a virtual environment, then install the requirements:
+
+```bash
+# Windows (PowerShell)
+py -3.13 -m venv .venv
+.venv\Scripts\Activate.ps1
+
+# Mac / Linux
+python3.13 -m venv .venv
+source .venv/bin/activate
+
+pip install -r FULL_CODE/requirements.txt
+```
+
+Unzip the organisers' pack and put it at the repo root as `pack/`, so that `pack/data/*.csv` and `pack/evaluate.py` exist. Do not create a `data/` folder.
+
+Rough timings: tests about 7 minutes, a full run about 3 minutes, `--from-artifacts` about 12 seconds.
+
+---
+
 ## Data Setup
 
-Point `R4_DATA` at the pack's data folder, or copy the pack CSVs into `data/`, which is where `data.py` looks by default. Leaving them in `pack/data/` breaks the app and the dev comparison.
+Paths below are relative to the repository root (the folder that holds `FULL_CODE/`), not to `FULL_CODE/`. The simplest setup is to put the organisers' pack at `pack/` in the repo root (`pack/data/*.csv` and `pack/evaluate.py`); both are gitignored. Each script looks for the data in this order:
+
+| Script | Where it looks for the pack data, in order |
+| :--- | :--- |
+| `run.py`, `write_metrics_final.py`, `write_least_confident.py`, `write_buy_explanations.py` | `--data-dir`, then the folder in `R4_DATA`, then `data/`, then `pack/data/`. A folder is used only if it holds all four input CSVs (everything below except `dev_truth.csv`). `dev_truth.csv` is read from the same folder for the dev holdout and `metrics_final.json`. |
+| `app.py` | The folder in `R4_DATA`, then `data/` (if it holds `new_skus.csv` or `dev_truth.csv`), then `pack/data/` (if it holds `new_skus.csv`). With none of these, it shows the committed CSVs. No `--data-dir`. |
+| `uncertainty.py` (run on its own) | `data/`, then `pack/data/`, then `FULL_CODE/data/`. It ignores `R4_DATA` and has no `--data-dir`. `run.py` passes it the data directly, so this matters only when it is run by itself. |
+| `compare_models.py` | `pack/data/dev_truth.csv`, or the file given with `--truth`. |
+
+`run.py` and `validate_submission.py` look for the organisers' evaluator at `pack/evaluate.py`; pass `--evaluate-script` to `run.py` if it is elsewhere.
 
 Expected CSVs:
 
@@ -68,7 +99,9 @@ python run.py --mode final --require-official-check
 
 It writes `../submission/R4_predictions.csv` and, in `artifacts/`: `model_bundle.joblib`, `calibration.json`, `buy_ratios.joblib`, `dev_holdout.json`, `R4_dev_predictions.csv` and `metrics_final.json`. The dev holdout trains a separate model on SKUs launched before 2025-07-07 and never changes the submission. Add `--skip-dev-holdout` to skip it (and `metrics_final.json`).
 
-If the pack is not at `FULL_CODE/data/` or `FULL_CODE/pack/data/`, point to it and to the organisers' evaluator explicitly:
+A full run rewrites the files in FULL_CODE/artifacts/ with a new run id and timestamp; the predictions and the submission stay identical. Use --from-artifacts to reproduce the submission without changing any committed file.
+
+This finds the pack data through `R4_DATA`, `data/` or `pack/data/` in the repo root, and the evaluator at `pack/evaluate.py` (see Data Setup). If they are elsewhere, point to them explicitly:
 
 ```bash
 python run.py --mode final --require-official-check \
@@ -92,7 +125,7 @@ Optional commands (from inside `FULL_CODE/`):
   ```bash
   python validate_submission.py ../submission/R4_predictions.csv
   ```
-- **Score against `pack/data/dev_truth.csv`:**
+- **Score against `pack/data/dev_truth.csv`** (add `--truth <path>/dev_truth.csv` if the pack is elsewhere):
   ```bash
   python compare_models.py ../submission/R4_predictions.csv
   ```

@@ -171,6 +171,18 @@ def save_buy_ratios(artifact: dict, output_path: str | Path) -> Path:
     return predict_mod.save_buy_ratios(artifact, output_path)
 
 
+def _repo_relative(path: str | Path) -> str:
+    """Path relative to the repo root with forward slashes, so artifacts carry no local paths."""
+    resolved = Path(path).resolve()
+    try:
+        return resolved.relative_to(ROOT).as_posix()
+    except ValueError:
+        try:
+            return Path(os.path.relpath(resolved, ROOT)).as_posix()
+        except ValueError:  # different drive on Windows: keep only the file name
+            return resolved.name
+
+
 def _national_dev_actuals(dev_truth_path: str | Path) -> pd.DataFrame:
     """Sum dev_truth.csv cluster rows to national weekly actuals per (sku_id, week_number)."""
     path = Path(dev_truth_path)
@@ -287,7 +299,7 @@ def run_dev_holdout(
         preds_out.parent.mkdir(parents=True, exist_ok=True)
         details[
             ["sku_id", "week_number", "p10", "p50", "p90", "is_low_conf"]
-        ].to_csv(preds_out, index=False)
+        ].to_csv(preds_out, index=False, lineterminator="\n")
     holdout_df = details[["sku_id", "week_number"]].copy()
     holdout_df["p10"] = details["uncalibrated_p10"].to_numpy(dtype=float)
     holdout_df["p50"] = details["uncalibrated_p50"].to_numpy(dtype=float)
@@ -317,7 +329,7 @@ def run_dev_holdout(
     return {
         "scope": "dev_holdout_trained_before_cutoff",
         "train_cutoff": str(cutoff.date()),
-        "dev_truth_path": str(truth_path),
+        "dev_truth_path": _repo_relative(truth_path),
         "n_train_skus": int(train_attrs["sku_id"].nunique()),
         "n_dev_skus": int(len(dev_ids)),
         "q": report["q"],

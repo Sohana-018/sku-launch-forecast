@@ -1,7 +1,7 @@
 {
   "scope": "dev_holdout_trained_before_cutoff",
   "train_cutoff": "2025-07-07",
-  "dev_truth_path": "C:\\Users\\vishn\\Desktop\\btech\\hacathons\\R4_New_Product_Demand_Forecasting\\data\\dev_truth.csv",
+  "dev_truth_path": "pack/data/dev_truth.csv",
   "n_train_skus": 712,
   "n_dev_skus": 107,
   "q": 0.04775848659324615,
@@ -83,5 +83,5 @@
       "cost_inr": 16691953.295352861
     }
   },
-  "run_id": "87f2aa1a-050b-48a7-8e3e-acebd516583f"
+  "run_id": "b6a6043d-252a-474a-99c1-4da81c96ac4a"
 }
