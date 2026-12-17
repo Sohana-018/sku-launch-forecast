@@ -1,435 +1,767 @@
+"""Interactive Streamlit dashboard for the new-SKU 8-week launch forecast."""
 
-import streamlit as st
-import pandas as pd
-import numpy as np
-import sys
+from __future__ import annotations
+
+import json
+import os
 from pathlib import Path
+import sys
 
-# --------------------------------------------------
-# PROJECT PATHS
-# --------------------------------------------------
+import altair as alt
+import numpy as np
+import pandas as pd
+import streamlit as st
 
 CODE_DIR = Path(__file__).resolve().parent
 ROOT_DIR = CODE_DIR.parent
+if str(CODE_DIR) not in sys.path:
+    sys.path.insert(0, str(CODE_DIR))
 
-sys.path.insert(0, str(CODE_DIR))
+from config import CO, CU, HORIZON, MODE, TARGET_COVERAGE  # noqa: E402
+import compare_models  # noqa: E402
+import data as data_mod  # noqa: E402
+import decision  # noqa: E402
+import explain  # noqa: E402
+import predict as predict_mod  # noqa: E402
+import uncertainty  # noqa: E402
 
-# --------------------------------------------------
-# PROJECT MODULES
-# --------------------------------------------------
-
-import data
-import predict
-import decision
-import explain
-import uncertainty
-
-# --------------------------------------------------
-# PAGE CONFIGURATION
-# --------------------------------------------------
 
 st.set_page_config(
-    page_title="SKU Launch Forecast",
+    page_title="SKU Launch Demand Forecast",
     page_icon="📊",
-    layout="wide"
+    layout="wide",
 )
 
-# --------------------------------------------------
-# APP HEADER
-# --------------------------------------------------
+CUSTOM_CSS = """
+<style>
+div[data-testid="stMetric"] {
+    background: rgba(128, 128, 128, 0.08);
+    border: 1px solid rgba(128, 128, 128, 0.22);
+    border-radius: 10px;
+    padding: 0.75rem 0.95rem;
+}
+.conf-pill {
+    display: inline-block;
+    padding: 0.22rem 0.65rem;
+    border-radius: 999px;
+    font-size: 0.82rem;
+    font-weight: 600;
+}
+.conf-high {
+    background: rgba(16, 185, 129, 0.16);
+    color: #10b981;
+    border: 1px solid rgba(16, 185, 129, 0.45);
+}
+.conf-low {
+    background: rgba(245, 158, 11, 0.16);
+    color: #f59e0b;
+    border: 1px solid rgba(245, 158, 11, 0.45);
+}
+</style>
+"""
 
-st.title("📊 New SKU Launch Demand Forecast")
 
-st.caption(
-    "Demand forecasting and inventory decision support"
-)
+def _pretty_driver_label(name: str) -> str:
+    """Format an encoded model feature name into a concise display label."""
+    if name in explain.PLAIN_NAMES:
+        return explain.PLAIN_NAMES[name]
+    special = {
+        "price_inr_scaled": "Price (relative to sub-category)",
+        "marketing_spend_flag": "Marketing campaign flag",
+        "launch_month_sin": "Launch month seasonality (sin)",
+        "launch_month_cos": "Launch month seasonality (cos)",
+        "week_number": "Week after launch",
+    }
+    if name in special:
+        return special[name]
+    for prefix, label in (
+        ("sub_category_", "Sub-category"),
+        ("category_", "Category"),
+        ("brand_tier_", "Brand tier"),
+        ("price_band_", "Price band"),
+        ("colour_", "Colour"),
+        ("material_", "Material"),
+    ):
+        if name.startswith(prefix):
+            return f"{label}: {name[len(prefix):]}"
+    return name.replace("_", " ")
 
-st.info(
-    "Welcome! The forecasting dashboard is being configured."
-)
 
-# --------------------------------------------------
-# NEW SKU DATA
-# --------------------------------------------------
+@st.cache_resource(show_spinner=False)
+def _load_bundle_and_ratios() -> tuple[dict, dict, dict]:
+    """Load saved model bundle, calibration JSON, and buy-ratio artifact."""
+    bundle = predict_mod.load_model_bundle()
+    cal = predict_mod.load_calibration_artifact()
+    ratios = predict_mod.load_buy_ratios()
+    return bundle, cal, ratios
 
-st.header("New SKUs")
 
-new_skus = None
-try:
-    new_skus = data.load_new_skus()
+@st.cache_data(show_spinner=False)
+def _load_static_artifacts() -> dict[str, object]:
+    """Load precomputed CSV/JSON artifacts shipped in FULL_CODE/ and submission/."""
+    out: dict[str, object] = {}
+    sub_path = ROOT_DIR / "submission" / "R4_predictions.csv"
+    out["submission_df"] = pd.read_csv(sub_path, dtype={"sku_id": str}) if sub_path.is_file() else None
 
-    st.success(
-        f"Successfully loaded {len(new_skus)} new SKUs!"
+    for key, path in (
+        ("buy_df", CODE_DIR / "buy.csv"),
+        ("explanations_df", CODE_DIR / "explanations.csv"),
+        ("least_conf_df", CODE_DIR / "least_confident_10.csv"),
+        ("uncertainty_detail_df", CODE_DIR / "outputs" / "uncertainty_detail.csv"),
+        ("baseline_dev_df", CODE_DIR / "artifacts" / "baseline" / "R4_dev_predictions.csv"),
+        ("model_dev_df", CODE_DIR / "artifacts" / "R4_dev_predictions.csv"),
+    ):
+        out[key] = pd.read_csv(path, dtype={"sku_id": str}) if path.is_file() else None
+
+    metrics_path = CODE_DIR / "artifacts" / "metrics_final.json"
+    out["metrics_final"] = (
+        json.loads(metrics_path.read_text(encoding="utf-8")) if metrics_path.is_file() else None
     )
+    return out
 
-    st.dataframe(
-        new_skus,
-        width="stretch"
-    )
 
-except Exception as e:
-    st.error(f"Could not load new SKUs: {e}")
+@st.cache_data(show_spinner=False)
+def _run_live_data_or_fallback(data_dir_str: str) -> dict[str, object]:
+    """Load live data from DATA_DIR when present, falling back cleanly to committed artifacts."""
+    data_dir = Path(data_dir_str)
+    static = _load_static_artifacts()
+    bundle, cal, ratios = _load_bundle_and_ratios()
 
-# --------------------------------------------------
-# FORECASTING MODEL ARTIFACTS
-# --------------------------------------------------
-
-st.header("Forecasting Model")
-
-predictions = None
-try:
-    model_bundle = predict.load_model_bundle()
-
-    calibration = predict.load_calibration_artifact()
-
-    buy_ratios = predict.load_buy_ratios()
-
-    st.success(
-        "Model, calibration and buy-quantity artifacts "
-        "loaded successfully!"
-    )
-    if new_skus is None:
-        st.caption("Forecast generation needs new_skus.csv.")
-    else:
-        # Generate 8-week forecasts
-        predictions, prediction_details = predict.predict_with_details(
-            new_skus_df=new_skus,
-            model_bundle=model_bundle,
-            calibration_offset=float(calibration["offset"]),
-            mode="final",
-            expected_skus=len(new_skus)
-        )
-        # Calculate recommended buy quantity
-        predictions["recommended_buy"] = decision.buy_from_band(
-            predictions["p10"],
-            predictions["p90"]
-        )
-
-        st.subheader("8-Week Demand Forecast")
-
-        st.success("Forecasts generated successfully!")
-
-        st.dataframe(
-            predictions,
-            width="stretch"
-        )
-
-except Exception as e:
-    st.error(
-        f"Could not load model artifacts: {e}"
-    )
-# --------------------------------------------------
-# NAIVE VS MODEL COMPARISON
-# --------------------------------------------------
-
-st.divider()
-st.header("📊 Naive vs Model Comparison")
-
-truth_df = None
-baseline_df = None
-model_df = None
-try:
-    truth_path = data.DATA_DIR / "dev_truth.csv"
-    if not truth_path.is_file():
-        st.caption("The baseline comparison needs dev_truth.csv.")
-    else:
-        import compare_models
-
-        baseline_path = CODE_DIR / "artifacts" / "baseline" / "R4_dev_predictions.csv"
-        model_path = CODE_DIR / "artifacts" / "R4_dev_predictions.csv"
-
-        baseline_df = pd.read_csv(baseline_path)
-        model_df = pd.read_csv(model_path)
-
-        truth_df = compare_models.load_truth(truth_path)
-
-        baseline_result = compare_models.score(
-            compare_models.validate_submission(baseline_df),
-            truth_df
-        )
-
-        model_result = compare_models.score(
-            compare_models.validate_submission(model_df),
-            truth_df
-        )
-
-        st.success("Both models evaluated successfully!")
-
-        comparison = pd.DataFrame({
-            "Metric": ["WAPE ↓", "Coverage", "Primary Score ↑"],
-            "Baseline": [
-                baseline_result["wape"],
-                baseline_result["coverage"],
-                baseline_result["primary_score"]
-            ],
-            "Our Model": [
-                model_result["wape"],
-                model_result["coverage"],
-                model_result["primary_score"]
-            ]
-        })
-
-        st.dataframe(
-            comparison.style.format({
-                "Baseline": "{:.4f}",
-                "Our Model": "{:.4f}"
-            }),
-            use_container_width=True,
-            hide_index=True
-        )
-
-        col1, col2, col3 = st.columns(3)
-
-        col1.metric(
-            "Model WAPE",
-            f"{model_result['wape']:.4f}",
-            f"{baseline_result['wape'] - model_result['wape']:.4f} improvement"
-        )
-
-        col2.metric(
-            "Model Coverage",
-            f"{model_result['coverage']:.2%}"
-        )
-
-        col3.metric(
-            "Primary Score",
-            f"{model_result['primary_score']:.4f}",
-            f"+{model_result['primary_score'] - baseline_result['primary_score']:.4f}"
-        )
-
-except Exception as e:
-    st.error(f"Could not generate model comparison: {e}")
-    # --------------------------------------------------
-# INVENTORY COST COMPARISON
-# --------------------------------------------------
-
-st.divider()
-st.header("💰 Inventory Cost Analysis")
-
-from config import CU, CO
-
-st.write(f"Understocking cost per unit: ₹{CU}")
-st.write(f"Overstocking cost per unit: ₹{CO}")
-
-st.info(
-    "The cost calculation uses the actual demand from the development "
-    "dataset and the predicted median demand."
-)
-# Calculate inventory costs using development actuals
-
-if truth_df is None or baseline_df is None or model_df is None:
-    st.caption("Inventory cost analysis needs dev_truth.csv.")
-else:
-    try:
-        actuals = (
-            truth_df.groupby(["sku_id", "week_number"], as_index=False)
-            ["actual_units"].sum()
-        )
-
-        model_cost_data = actuals.merge(
-            model_df,
-            on=["sku_id", "week_number"]
-        )
-
-        baseline_cost_data = actuals.merge(
-            baseline_df,
-            on=["sku_id", "week_number"]
-        )
-
-        def calculate_inventory_cost(df):
-            buy_qty = decision.buy_from_band(df["p10"], df["p90"])
-
-            understock_cost = (
-                np.maximum(df["actual_units"].to_numpy() - buy_qty, 0).sum() * CU
+    new_skus_path = data_dir / "new_skus.csv"
+    if new_skus_path.is_file():
+        new_skus_df = data_mod.load_new_skus(new_skus_path)
+        raw_new = pd.read_csv(new_skus_path, dtype={"sku_id": str})
+        raw_new["sku_id"] = raw_new["sku_id"].astype(str).str.strip()
+        if "sku_name" in raw_new.columns and "sku_name" not in new_skus_df.columns:
+            new_skus_df = new_skus_df.merge(
+                raw_new[["sku_id", "sku_name"]].drop_duplicates("sku_id"),
+                on="sku_id",
+                how="left",
             )
+        preds_df, details_df = predict_mod.predict_with_details(
+            new_skus_df=new_skus_df,
+            model_bundle=bundle,
+            calibration_offset=float(cal["offset"]),
+            mode=MODE,
+            expected_skus=len(new_skus_df),
+        )
+        source_mode = f"Live inference ({data_dir.name or str(data_dir)})"
+    else:
+        new_skus_df = None
+        preds_df = static["submission_df"]
+        details_df = None
+        source_mode = "Precomputed artifacts (submission/R4_predictions.csv)"
 
-            overstock_cost = (
-                np.maximum(buy_qty - df["actual_units"].to_numpy(), 0).sum() * CO
-            )
-
-            return understock_cost + overstock_cost
-
-        baseline_cost = calculate_inventory_cost(baseline_cost_data)
-        model_cost = calculate_inventory_cost(model_cost_data)
-
-        st.subheader("Development Inventory Cost")
-
-        col1, col2, col3 = st.columns(3)
-
-        col1.metric("Baseline Cost", f"₹{baseline_cost:,.0f}")
-        col2.metric("Our Model Cost", f"₹{model_cost:,.0f}")
-        col3.metric(
-            "Cost Saved",
-            f"₹{baseline_cost - model_cost:,.0f}"
+    # Optional full-150 uncertainty breakdown when history CSVs are available in DATA_DIR
+    unc_scores_df = None
+    hist_path = data_dir / "sku_attributes_history.csv"
+    sales_path = data_dir / "weekly_sales_history.csv"
+    if new_skus_df is not None and hist_path.is_file() and sales_path.is_file() and preds_df is not None:
+        raw_hist = pd.read_csv(hist_path, dtype={"sku_id": str})
+        raw_sales = pd.read_csv(sales_path, dtype={"sku_id": str})
+        unc_scores_df, _ = uncertainty.unsure_score(
+            new_skus_df=new_skus_df,
+            history_df=raw_hist,
+            weekly_sales_df=raw_sales,
+            predictions_df=preds_df,
         )
 
-    except Exception as e:
-        st.error(f"Could not calculate inventory costs: {e}")
-    # --------------------------------------------------
-# MANUAL BUY QUANTITY OVERRIDE
-# --------------------------------------------------
+    dev_truth_path = data_dir / "dev_truth.csv"
+    truth_df = compare_models.load_truth(dev_truth_path) if dev_truth_path.is_file() else None
 
-st.divider()
-st.header("📝 Manual Buy Quantity Override")
+    return {
+        "source_mode": source_mode,
+        "new_skus_df": new_skus_df,
+        "preds_df": preds_df,
+        "details_df": details_df,
+        "unc_scores_df": unc_scores_df,
+        "truth_df": truth_df,
+        "cal": cal,
+        "ratios": ratios,
+        **static,
+    }
 
-if "override_history" not in st.session_state:
-    st.session_state.override_history = []
 
-if predictions is not None and not predictions.empty:
+def _build_sku_summary(ctx: dict[str, object]) -> tuple[pd.DataFrame, bool]:
+    """Assemble one row per SKU with reconciled P50, buy quantity, confidence, and attributes."""
+    preds_df: pd.DataFrame | None = ctx["preds_df"]  # type: ignore[assignment]
+    buy_df: pd.DataFrame | None = ctx["buy_df"]  # type: ignore[assignment]
+    details_df: pd.DataFrame | None = ctx["details_df"]  # type: ignore[assignment]
+    new_skus_df: pd.DataFrame | None = ctx["new_skus_df"]  # type: ignore[assignment]
+    unc_scores_df: pd.DataFrame | None = ctx["unc_scores_df"]  # type: ignore[assignment]
+    ratios: dict = ctx["ratios"]  # type: ignore[assignment]
 
-    # Calculate total recommended quantity per SKU
-    sku_buys = (
-        predictions.groupby("sku_id", as_index=False)
+    if preds_df is None or preds_df.empty:
+        return pd.DataFrame(), False
+
+    agg = (
+        preds_df.groupby("sku_id", as_index=False)
         .agg(
-            recommended_buy=("recommended_buy", "sum"),
-            forecast_demand=("p50", "sum")
+            p10_total=("p10", "sum"),
+            p50_total=("p50", "sum"),
+            p90_total=("p90", "sum"),
         )
     )
 
-    selected_sku = st.selectbox(
-        "Select SKU",
-        sku_buys["sku_id"].tolist()
+    p50_reconciled = True
+    if buy_df is not None and not buy_df.empty:
+        merged_check = agg[["sku_id", "p50_total"]].merge(
+            buy_df[["sku_id", "p50_total"]], on="sku_id", suffixes=("_pred", "_buy")
+        )
+        diff = abs(float(agg["p50_total"].sum()) - float(buy_df["p50_total"].sum()))
+        p50_reconciled = len(merged_check) == len(agg) and diff <= 1.0
+        agg = agg.merge(
+            buy_df[["sku_id", "buy_qty", "ratio_used", "is_low_conf"]],
+            on="sku_id",
+            how="left",
+        )
+    else:
+        ref = ratios["reference"]
+        g_ratio = float(ref["global_quantile"])
+        lc_ratio = float(ref["low_conf_quantile"])
+        if details_df is not None:
+            lc_map = details_df.groupby("sku_id")["is_low_conf"].first().astype(bool)
+            agg["is_low_conf"] = agg["sku_id"].map(lc_map).fillna(False)
+        else:
+            agg["is_low_conf"] = False
+        agg["ratio_used"] = np.where(agg["is_low_conf"], lc_ratio, g_ratio)
+        agg["buy_qty"] = np.round(agg["ratio_used"] * agg["p50_total"]).astype(int)
+
+    if new_skus_df is not None:
+        attr_cols = [c for c in ("sku_id", "sku_name", "category", "sub_category", "price_band", "brand_tier", "launch_month") if c in new_skus_df.columns]
+        agg = agg.merge(new_skus_df[attr_cols].drop_duplicates("sku_id"), on="sku_id", how="left")
+
+    if unc_scores_df is not None:
+        agg = agg.merge(
+            unc_scores_df[["sku_id", "unsure_score", "distance", "disagreement", "range_width", "unseen"]],
+            on="sku_id",
+            how="left",
+        )
+    elif ctx["least_conf_df"] is not None:
+        lc_df: pd.DataFrame = ctx["least_conf_df"]  # type: ignore[assignment]
+        agg = agg.merge(lc_df[["sku_id", "unsure_score", "reason"]], on="sku_id", how="left")
+
+    return agg, p50_reconciled
+
+
+def _reconcile_dev_costs(
+    truth_df: pd.DataFrame,
+    baseline_dev_df: pd.DataFrame,
+    model_dev_df: pd.DataFrame,
+) -> dict[str, object]:
+    """Compute baseline vs model metrics and verify strict SKU/week reconciliation before showing costs."""
+    base_clean = compare_models.validate_submission(baseline_dev_df)
+    model_clean = compare_models.validate_submission(model_dev_df)
+
+    base_metrics = compare_models.score(base_clean, truth_df)
+    model_metrics = compare_models.score(model_clean, truth_df)
+
+    actuals = truth_df.groupby(["sku_id", "week_number"], as_index=False)["actual_units"].sum()
+    truth_ids = set(actuals["sku_id"].astype(str))
+    base_ids = set(base_clean["sku_id"].astype(str))
+    model_ids = set(model_clean["sku_id"].astype(str))
+
+    costs_reconciled = False
+    baseline_cost = None
+    model_cost = None
+    if truth_ids == base_ids == model_ids and len(actuals) == len(base_clean) == len(model_clean):
+        m_base = actuals.merge(base_clean, on=["sku_id", "week_number"], how="inner", validate="one_to_one")
+        m_mod = actuals.merge(model_clean, on=["sku_id", "week_number"], how="inner", validate="one_to_one")
+        if len(m_base) == len(actuals) and len(m_mod) == len(actuals):
+            qb = decision.buy_from_band(m_base["p10"], m_base["p90"])
+            qm = decision.buy_from_band(m_mod["p10"], m_mod["p90"])
+            baseline_cost = float(
+                np.maximum(m_base["actual_units"].to_numpy() - qb, 0).sum() * CU
+                + np.maximum(qb - m_base["actual_units"].to_numpy(), 0).sum() * CO
+            )
+            model_cost = float(
+                np.maximum(m_mod["actual_units"].to_numpy() - qm, 0).sum() * CU
+                + np.maximum(qm - m_mod["actual_units"].to_numpy(), 0).sum() * CO
+            )
+            costs_reconciled = bool(np.isfinite(baseline_cost) and np.isfinite(model_cost))
+
+    return {
+        "n_skus": len(truth_ids),
+        "baseline_metrics": base_metrics,
+        "model_metrics": model_metrics,
+        "costs_reconciled": costs_reconciled,
+        "baseline_cost": baseline_cost,
+        "model_cost": model_cost,
+    }
+
+
+def _render_overview_tab(
+    filtered_summary: pd.DataFrame,
+    least_conf_df: pd.DataFrame | None,
+) -> None:
+    """Render Top-10 uncertain SKUs (wired to least_confident_10.csv) and filtered portfolio view."""
+    st.subheader("Top-10 Most Uncertain SKUs")
+    if least_conf_df is not None and not least_conf_df.empty:
+        lc_view = least_conf_df.copy()
+        lc_chart = (
+            alt.Chart(lc_view)
+            .mark_bar(cornerRadiusEnd=4)
+            .encode(
+                x=alt.X("unsure_score:Q", title="Uncertainty Score (0-100)", scale=alt.Scale(domain=[0, 100])),
+                y=alt.Y("sku_id:N", sort="-x", title=None),
+                color=alt.Color(
+                    "is_low_conf:N",
+                    title="Low Confidence Flag",
+                    scale=alt.Scale(domain=[False, True], range=["#3b82f6", "#f59e0b"]),
+                ),
+                tooltip=["sku_id", "unsure_score", "p50_total", "is_low_conf", "reason"],
+            )
+            .properties(height=300)
+        )
+        col_chart, col_tbl = st.columns([1.05, 1.35])
+        with col_chart:
+            st.altair_chart(lc_chart, width="stretch")
+        with col_tbl:
+            st.dataframe(
+                lc_view,
+                width="stretch",
+                hide_index=True,
+                column_config={
+                    "sku_id": st.column_config.TextColumn("SKU"),
+                    "unsure_score": st.column_config.NumberColumn("Unsure Score", format="%.1f"),
+                    "p50_total": st.column_config.NumberColumn("8-Wk P50", format="%,d"),
+                    "is_low_conf": st.column_config.CheckboxColumn("Low Conf"),
+                    "reason": st.column_config.TextColumn("Diagnostic Reason", width="large"),
+                },
+            )
+    else:
+        st.caption("FULL_CODE/least_confident_10.csv not found.")
+
+    st.divider()
+    st.subheader(f"Filtered Portfolio ({len(filtered_summary)} SKUs)")
+    if filtered_summary.empty:
+        st.info("No SKUs match the active filters.")
+        return
+
+    if "category" in filtered_summary.columns and filtered_summary["category"].notna().any():
+        cat_df = (
+            filtered_summary.groupby("category", as_index=False)
+            .agg(skus=("sku_id", "count"), p50_total=("p50_total", "sum"), buy_qty=("buy_qty", "sum"))
+        )
+        cat_chart = (
+            alt.Chart(cat_df.melt(id_vars=["category", "skus"], value_vars=["p50_total", "buy_qty"], var_name="series", value_name="units"))
+            .mark_bar(cornerRadiusEnd=4)
+            .encode(
+                x=alt.X("category:N", title="Category"),
+                y=alt.Y("units:Q", title="Total 8-Week Units"),
+                xOffset="series:N",
+                color=alt.Color(
+                    "series:N",
+                    title="Series",
+                    scale=alt.Scale(domain=["p50_total", "buy_qty"], range=["#60a5fa", "#10b981"]),
+                ),
+                tooltip=["category", "skus", "series", alt.Tooltip("units:Q", format=",.0f")],
+            )
+            .properties(height=260)
+        )
+        st.altair_chart(cat_chart, width="stretch")
+
+    display_cols = [
+        c
+        for c in (
+            "sku_id",
+            "sku_name",
+            "category",
+            "sub_category",
+            "price_band",
+            "p10_total",
+            "p50_total",
+            "p90_total",
+            "ratio_used",
+            "buy_qty",
+            "is_low_conf",
+            "unsure_score",
+        )
+        if c in filtered_summary.columns
+    ]
+    st.dataframe(
+        filtered_summary[display_cols],
+        width="stretch",
+        hide_index=True,
+        column_config={
+            "p10_total": st.column_config.NumberColumn("8-Wk P10", format="%,.0f"),
+            "p50_total": st.column_config.NumberColumn("8-Wk P50", format="%,.0f"),
+            "p90_total": st.column_config.NumberColumn("8-Wk P90", format="%,.0f"),
+            "ratio_used": st.column_config.NumberColumn("Ratio Used", format="%.4f"),
+            "buy_qty": st.column_config.NumberColumn("Recommended Buy", format="%,d"),
+            "is_low_conf": st.column_config.CheckboxColumn("Low Conf"),
+            "unsure_score": st.column_config.NumberColumn("Unsure Score", format="%.1f"),
+        },
     )
 
-    sku_row = sku_buys[
-        sku_buys["sku_id"] == selected_sku
-    ].iloc[0]
 
-    recommended = int(sku_row["recommended_buy"])
+def _render_sku_explorer_tab(
+    selected_sku: str,
+    summary_df: pd.DataFrame,
+    ctx: dict[str, object],
+) -> None:
+    """Render weekly P10-P90 fan chart, confidence details, and SHAP decomposition for one SKU."""
+    sku_meta = summary_df[summary_df["sku_id"] == selected_sku].iloc[0]
+    preds_df: pd.DataFrame = ctx["preds_df"]  # type: ignore[assignment]
+    sku_weeks = preds_df[preds_df["sku_id"] == selected_sku].sort_values("week_number").copy()
 
-    st.metric(
-        "System Recommended Quantity",
-        f"{recommended:,} units"
-    )
+    details_df: pd.DataFrame | None = ctx["details_df"]  # type: ignore[assignment]
+    if details_df is not None:
+        d_sub = details_df[details_df["sku_id"] == selected_sku][["week_number", "analogue_blend"]]
+        sku_weeks = sku_weeks.merge(d_sub, on="week_number", how="left")
+
+    title_name = str(sku_meta["sku_name"]) if "sku_name" in sku_meta.index and pd.notna(sku_meta["sku_name"]) else selected_sku
+    st.subheader(title_name)
+    is_low = bool(sku_meta["is_low_conf"])
+    pill_cls = "conf-low" if is_low else "conf-high"
+    pill_txt = "Low Confidence" if is_low else "High Confidence"
+    st.markdown(f'<span class="conf-pill {pill_cls}">{pill_txt}</span> &nbsp; `{selected_sku}`', unsafe_allow_html=True)
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("SKU 8-Week P50", f"{sku_meta['p50_total']:,.0f} units")
+    c2.metric("Calibrated P10–P90", f"{sku_meta['p10_total']:,.0f} – {sku_meta['p90_total']:,.0f}")
+    c3.metric("SKU Buy Qty", f"{int(sku_meta['buy_qty']):,} units", f"ratio {sku_meta['ratio_used']:.4f}")
+    if "unsure_score" in sku_meta.index and pd.notna(sku_meta["unsure_score"]):
+        c4.metric("Uncertainty Score", f"{float(sku_meta['unsure_score']):.1f} / 100")
+    else:
+        c4.metric("Uncertainty Rank", "Not in top-10 risk")
+
+    col_left, col_right = st.columns([1.45, 1.0])
+    with col_left:
+        st.markdown("#### 8-Week Demand Fan Chart (P10–P90 Band)")
+        band = (
+            alt.Chart(sku_weeks)
+            .mark_area(opacity=0.22, color="#3b82f6")
+            .encode(
+                x=alt.X("week_number:O", title="Week After Launch"),
+                y=alt.Y("p10:Q", title="Units"),
+                y2="p90:Q",
+            )
+        )
+        p50_line = (
+            alt.Chart(sku_weeks)
+            .mark_line(point=True, strokeWidth=2.5, color="#2563eb")
+            .encode(
+                x="week_number:O",
+                y="p50:Q",
+                tooltip=[
+                    alt.Tooltip("week_number:O", title="Week"),
+                    alt.Tooltip("p10:Q", format=",.1f"),
+                    alt.Tooltip("p50:Q", format=",.1f"),
+                    alt.Tooltip("p90:Q", format=",.1f"),
+                ],
+            )
+        )
+        layers = [band, p50_line]
+        if "analogue_blend" in sku_weeks.columns and sku_weeks["analogue_blend"].notna().any():
+            blend_line = (
+                alt.Chart(sku_weeks)
+                .mark_line(strokeDash=[5, 4], point=False, color="#f59e0b")
+                .encode(
+                    x="week_number:O",
+                    y="analogue_blend:Q",
+                    tooltip=[alt.Tooltip("analogue_blend:Q", title="Analogue Blend", format=",.1f")],
+                )
+            )
+            layers.append(blend_line)
+        st.altair_chart(alt.layer(*layers).properties(height=300), width="stretch")
+
+        with st.expander("Weekly forecast table"):
+            st.dataframe(sku_weeks, width="stretch", hide_index=True)
+
+    with col_right:
+        st.markdown("#### Confidence & Uncertainty Diagnostic")
+        unc_detail_df: pd.DataFrame | None = ctx["uncertainty_detail_df"]  # type: ignore[assignment]
+        lc_df: pd.DataFrame | None = ctx["least_conf_df"]  # type: ignore[assignment]
+        if unc_detail_df is not None and selected_sku in set(unc_detail_df["sku_id"]):
+            u_row = unc_detail_df[unc_detail_df["sku_id"] == selected_sku].iloc[0]
+            comp_df = pd.DataFrame(
+                {
+                    "Component": ["Distance", "Disagreement", "Range Width", "Unseen Attrs"],
+                    "Score": [u_row["distance"], u_row["disagreement"], u_row["range_width"], u_row["unseen"]],
+                }
+            )
+            comp_chart = (
+                alt.Chart(comp_df)
+                .mark_bar(cornerRadiusEnd=4, color="#f59e0b")
+                .encode(
+                    x=alt.X("Score:Q", scale=alt.Scale(domain=[0, 1]), title="Normalized Contribution (0-1)"),
+                    y=alt.Y("Component:N", sort=None, title=None),
+                    tooltip=["Component", alt.Tooltip("Score:Q", format=".3f")],
+                )
+                .properties(height=180)
+            )
+            st.altair_chart(comp_chart, width="stretch")
+            st.info(f"{u_row['reason_1']}. {u_row['reason_2']}.")
+        elif "distance" in sku_meta.index and pd.notna(sku_meta["distance"]):
+            comp_df = pd.DataFrame(
+                {
+                    "Component": ["Distance", "Disagreement", "Range Width", "Unseen Attrs"],
+                    "Score": [sku_meta["distance"], sku_meta["disagreement"], sku_meta["range_width"], sku_meta["unseen"]],
+                }
+            )
+            comp_chart = (
+                alt.Chart(comp_df)
+                .mark_bar(cornerRadiusEnd=4, color="#3b82f6")
+                .encode(
+                    x=alt.X("Score:Q", scale=alt.Scale(domain=[0, 1]), title="Normalized Contribution (0-1)"),
+                    y=alt.Y("Component:N", sort=None, title=None),
+                )
+                .properties(height=180)
+            )
+            st.altair_chart(comp_chart, width="stretch")
+        elif lc_df is not None and selected_sku in set(lc_df["sku_id"]):
+            st.info(str(lc_df[lc_df["sku_id"] == selected_sku].iloc[0]["reason"]))
+        else:
+            st.caption("Detailed per-component uncertainty bars are available for the top-10 uncertain SKUs or when history CSVs are loaded in data/ (or R4_DATA).")
+
+    st.divider()
+    st.markdown("#### P50 Forecast Decomposition (Analogue Blend + Top SHAP Drivers)")
+    exp_df: pd.DataFrame | None = ctx["explanations_df"]  # type: ignore[assignment]
+    if exp_df is not None and selected_sku in set(exp_df["sku_id"]):
+        erow = exp_df[exp_df["sku_id"] == selected_sku].iloc[0]
+        parts = [
+            {"Part": "Analogue blend (50% share)", "Units": float(erow["analogue_blend_units"])},
+            {"Part": "Model baseline (50% GBDT intercept)", "Units": float(erow["base_units"])},
+        ]
+        for idx in range(1, 6):
+            dname = str(erow[f"driver_{idx}_name"])
+            dval = float(erow[f"driver_{idx}_units"])
+            parts.append({"Part": f"SHAP #{idx}: {_pretty_driver_label(dname)}", "Units": dval})
+        parts.append({"Part": "Other 107 features", "Units": float(erow["other_drivers_units"])})
+        parts_df = pd.DataFrame(parts)
+        parts_df["Direction"] = np.where(parts_df["Units"] >= 0, "Positive", "Negative")
+
+        shap_chart = (
+            alt.Chart(parts_df)
+            .mark_bar(cornerRadiusEnd=3)
+            .encode(
+                x=alt.X("Units:Q", title="8-Week P50 Contribution (units)"),
+                y=alt.Y("Part:N", sort=None, title=None),
+                color=alt.Color(
+                    "Direction:N",
+                    scale=alt.Scale(domain=["Positive", "Negative"], range=["#10b981", "#ef4444"]),
+                    legend=None,
+                ),
+                tooltip=["Part", alt.Tooltip("Units:Q", format=",.1f")],
+            )
+            .properties(height=280)
+        )
+        st.altair_chart(shap_chart, width="stretch")
+        parts_sum = float(parts_df["Units"].sum())
+        st.caption(f"Parts total: {parts_sum:,.2f} units vs. 8-week P50 forecast: {float(erow['p50_total']):,.2f} units.")
+    else:
+        st.caption("FULL_CODE/explanations.csv not found for SHAP decomposition.")
+
+
+def _render_buy_override_tab(selected_sku: str, summary_df: pd.DataFrame) -> None:
+    """Render buy-quantity recommendation, manual override log, and CSV download."""
+    if "override_history" not in st.session_state:
+        st.session_state.override_history = []
+
+    sku_row = summary_df[summary_df["sku_id"] == selected_sku].iloc[0]
+    recommended = int(sku_row["buy_qty"])
+    p50_val = float(sku_row["p50_total"])
+
+    col1, col2, col3 = st.columns(3)
+    col1.metric("System Recommended Buy", f"{recommended:,} units")
+    col2.metric("8-Week P50 Forecast", f"{p50_val:,.0f} units")
+    col3.metric("Buy Ratio Applied", f"{float(sku_row['ratio_used']):.4f}", "Low conf" if sku_row["is_low_conf"] else "Global")
 
     override_qty = st.number_input(
-        "Enter your preferred purchase quantity",
+        "Enter planner purchase quantity",
         min_value=0,
         value=recommended,
         step=1,
-        key=f"override_{selected_sku}"
+        key=f"override_{selected_sku}",
     )
 
-    if st.button("Save Quantity Override"):
-
-        st.session_state.override_history.append({
-            "SKU": selected_sku,
-            "System Recommendation": recommended,
-            "Manual Quantity": int(override_qty),
-            "Difference": int(override_qty) - recommended
-        })
-
-        st.session_state.override_history = (
-            st.session_state.override_history[-10:]
+    if st.button("Save Quantity Override", type="primary"):
+        st.session_state.override_history.append(
+            {
+                "SKU": selected_sku,
+                "System Recommendation": recommended,
+                "Manual Quantity": int(override_qty),
+                "Difference": int(override_qty) - recommended,
+            }
         )
-
-        st.success(
-            f"Override saved for {selected_sku}!"
-        )
-
-    # Display override history
-    st.subheader("Last 10 Quantity Overrides")
+        st.session_state.override_history = st.session_state.override_history[-10:]
+        st.success(f"Override saved for {selected_sku}: {int(override_qty):,} units.")
 
     if st.session_state.override_history:
-
-        history_df = pd.DataFrame(
-            st.session_state.override_history
-        )
-
-        st.dataframe(
-            history_df,
-            use_container_width=True,
-            hide_index=True
-        )
-
+        st.subheader("Recent Quantity Overrides")
+        st.dataframe(pd.DataFrame(st.session_state.override_history), width="stretch", hide_index=True)
     else:
-        st.info("No manual overrides have been recorded yet.")
+        st.info("No manual overrides recorded in this session.")
 
-else:
-    st.warning("Forecast predictions are not available.")
-    # --------------------------------------------------
-# TOP 10 SKUs BY RECOMMENDED BUY QUANTITY
-# --------------------------------------------------
+    export_df = summary_df[["sku_id", "buy_qty", "p50_total", "ratio_used", "is_low_conf"]].copy()
+    if st.session_state.override_history:
+        latest = pd.DataFrame(st.session_state.override_history).drop_duplicates("SKU", keep="last")
+        ov_map = dict(zip(latest["SKU"], latest["Manual Quantity"]))
+        export_df["planner_buy_qty"] = export_df["sku_id"].map(ov_map).fillna(export_df["buy_qty"]).astype(int)
+    else:
+        export_df["planner_buy_qty"] = export_df["buy_qty"]
 
-st.divider()
-st.header("🏆 Top 10 SKUs by Recommended Purchase Quantity")
-
-if predictions is not None and not predictions.empty:
-
-    top_10_skus = (
-        predictions.groupby("sku_id", as_index=False)
-        .agg(
-            recommended_buy=("recommended_buy", "sum"),
-            forecast_demand=("p50", "sum")
-        )
-        .sort_values(
-            by="recommended_buy",
-            ascending=False
-        )
-        .head(10)
-        .reset_index(drop=True)
+    st.download_button(
+        "Download Buy Plan CSV",
+        data=export_df.to_csv(index=False).encode("utf-8"),
+        file_name="buy_plan_with_overrides.csv",
+        mime="text/csv",
     )
 
-    top_10_skus.index += 1
-    top_10_skus.index.name = "Rank"
 
+def _render_benchmark_tab(ctx: dict[str, object], p50_reconciled: bool) -> None:
+    """Render holdout WAPE/coverage/primary metrics and strictly reconciled cost comparison."""
+    truth_df: pd.DataFrame | None = ctx["truth_df"]  # type: ignore[assignment]
+    baseline_dev_df: pd.DataFrame | None = ctx["baseline_dev_df"]  # type: ignore[assignment]
+    model_dev_df: pd.DataFrame | None = ctx["model_dev_df"]  # type: ignore[assignment]
+    metrics_final: dict | None = ctx["metrics_final"]  # type: ignore[assignment]
+
+    reconciled_dev = None
+    if truth_df is not None and baseline_dev_df is not None and model_dev_df is not None:
+        reconciled_dev = _reconcile_dev_costs(truth_df, baseline_dev_df, model_dev_df)
+
+    st.subheader("107-SKU Dev Holdout vs Organizers' Baseline")
+    if reconciled_dev is not None:
+        bm = reconciled_dev["baseline_metrics"]
+        mm = reconciled_dev["model_metrics"]
+        source_caption = "Evaluated live against dev_truth.csv"
+    elif metrics_final is not None:
+        bm = metrics_final["organizers_baseline_dev"]["metrics"]
+        mm = metrics_final["dev_holdout"]["holdout_after"]
+        source_caption = "Loaded from FULL_CODE/artifacts/metrics_final.json"
+    else:
+        st.caption("The baseline comparison needs dev_truth.csv or artifacts/metrics_final.json.")
+        return
+
+    st.caption(source_caption)
+    comp_tbl = pd.DataFrame(
+        {
+            "Metric": ["WAPE (lower is better)", "P10–P90 Coverage (target 80%)", "Primary Score (higher is better)"],
+            "Organizers' Baseline": [bm["wape"], bm["coverage"], bm["primary_score"]],
+            "Final Model": [mm["wape"], mm["coverage"], mm["primary_score"]],
+        }
+    )
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Model WAPE", f"{mm['wape']:.4f}", f"{bm['wape'] - mm['wape']:+.4f} better vs baseline")
+    c2.metric("Model Coverage", f"{mm['coverage']:.2%}", f"Target {TARGET_COVERAGE:.0%}")
+    c3.metric("Primary Score", f"{mm['primary_score']:.4f}", f"{mm['primary_score'] - bm['primary_score']:+.4f} vs baseline")
     st.dataframe(
-        top_10_skus,
-        use_container_width=True
+        comp_tbl.style.format({"Organizers' Baseline": "{:.4f}", "Final Model": "{:.4f}"}),
+        width="stretch",
+        hide_index=True,
     )
 
-else:
-    st.warning("Forecast predictions are not available.")
-    # --------------------------------------------------
-# MODEL MODE
-# --------------------------------------------------
+    st.divider()
+    st.subheader("Inventory Cost Analysis")
+    st.caption(f"Unit cost weights from config.py: understocking CU = {CU}, overstocking CO = {CO} (no currency assumed).")
 
-st.divider()
-st.header("⚙️ Model Configuration")
+    if reconciled_dev is not None and reconciled_dev["costs_reconciled"] and p50_reconciled:
+        bc = float(reconciled_dev["baseline_cost"])  # type: ignore[arg-type]
+        mc = float(reconciled_dev["model_cost"])  # type: ignore[arg-type]
+        saved = bc - mc
+        k1, k2, k3 = st.columns(3)
+        k1.metric("Baseline Cost", f"{bc:,.0f}")
+        k2.metric("Our Model Cost", f"{mc:,.0f}")
+        k3.metric("Cost Reduction", f"{saved:,.0f}")
 
-from config import MODE
+        cost_chart = (
+            alt.Chart(pd.DataFrame({"Model": ["Organizers' Baseline", "Final Model"], "Cost": [bc, mc]}))
+            .mark_bar(cornerRadiusEnd=6)
+            .encode(
+                x=alt.X("Model:N", title=None),
+                y=alt.Y("Cost:Q", title="Total Dev Holdout Cost (units * weight)"),
+                color=alt.Color(
+                    "Model:N",
+                    scale=alt.Scale(domain=["Organizers' Baseline", "Final Model"], range=["#64748b", "#10b981"]),
+                    legend=None,
+                ),
+                tooltip=["Model", alt.Tooltip("Cost:Q", format=",.0f")],
+            )
+            .properties(height=240)
+        )
+        st.altair_chart(cost_chart, width="stretch")
+    else:
+        st.caption("Cost comparison is displayed only when live dev_truth.csv ties out across identical SKUs and weeks.")
 
-st.success(f"Active Forecasting Mode: {MODE.upper()}")
-# --------------------------------------------------
-# FORECAST METRICS PANEL
-# --------------------------------------------------
+    fig_dir = CODE_DIR / "artifacts" / "figures"
+    figs = [
+        ("Summary vs Baseline", fig_dir / "summary_vs_baseline.png"),
+        ("Coverage Before & After CQR", fig_dir / "coverage_before_after.png"),
+        ("Interval Score Before & After CQR", fig_dir / "interval_score_before_after.png"),
+    ]
+    available_figs = [(label, path) for label, path in figs if path.is_file()]
+    if available_figs:
+        with st.expander("Diagnostic Figures"):
+            cols = st.columns(len(available_figs))
+            for col, (label, path) in zip(cols, available_figs):
+                col.image(str(path), caption=label, width="stretch")
 
-st.divider()
-st.header("📈 Forecast Metrics")
 
-if predictions is not None and not predictions.empty:
+def main() -> None:
+    """Render the New SKU Launch Demand Forecast dashboard."""
+    st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
+    st.title("📊 New SKU Launch Demand Forecast")
+    st.caption("8-week cold-start demand forecasting, uncertainty diagnostics, and buy-quantity decisions")
 
-    total_skus = predictions["sku_id"].nunique()
+    data_dir_str = os.environ.get("R4_DATA") or str(data_mod.DATA_DIR)
+    ctx = _run_live_data_or_fallback(data_dir_str)
+    summary_df, p50_reconciled = _build_sku_summary(ctx)
 
-    total_demand = predictions.groupby("sku_id")["p50"].sum().sum()
+    with st.sidebar:
+        st.header("Controls")
+        st.caption(f"Mode: **{MODE.upper()}**")
+        st.caption(f"Source: {ctx['source_mode']}")
+        st.caption(f"Unit costs: `CU={CU}`, `CO={CO}`")
 
-    total_buy = predictions.groupby("sku_id")["recommended_buy"].sum().sum()
+        filtered = summary_df.copy()
+        if not filtered.empty:
+            if "category" in filtered.columns and filtered["category"].notna().any():
+                cats = ["All"] + sorted(filtered["category"].dropna().unique().tolist())
+                chosen_cat = st.selectbox("Category", cats)
+                if chosen_cat != "All":
+                    filtered = filtered[filtered["category"] == chosen_cat]
 
-    average_weekly_demand = predictions["p50"].mean()
+            conf_filter = st.radio("Confidence", ["All", "High Confidence", "Low Confidence"], horizontal=False)
+            if conf_filter == "High Confidence":
+                filtered = filtered[~filtered["is_low_conf"].astype(bool)]
+            elif conf_filter == "Low Confidence":
+                filtered = filtered[filtered["is_low_conf"].astype(bool)]
 
-    low_confidence_count = (
-        prediction_details.groupby("sku_id")["is_low_conf"]
-        .max()
-        .sum()
+            sku_options = filtered["sku_id"].tolist() or summary_df["sku_id"].tolist()
+            selected_sku = st.selectbox("Inspect SKU", sku_options)
+        else:
+            selected_sku = ""
+
+    if summary_df.empty:
+        st.error("No forecast predictions found in DATA_DIR or submission/R4_predictions.csv.")
+        return
+
+    metrics_final: dict | None = ctx["metrics_final"]  # type: ignore[assignment]
+    primary_score = (
+        f"{metrics_final['dev_holdout']['holdout_after']['primary_score']:.4f}"
+        if metrics_final and "dev_holdout" in metrics_final
+        else "—"
     )
 
-    col1, col2, col3 = st.columns(3)
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Forecasted SKUs", f"{len(filtered):,}", f"of {len(summary_df):,} total")
+    k2.metric("8-Week P50 Demand", f"{filtered['p50_total'].sum():,.0f} units")
+    k3.metric("Recommended Buy", f"{int(filtered['buy_qty'].sum()):,} units")
+    k4.metric("Low-Confidence SKUs", f"{int(filtered['is_low_conf'].sum()):,}", f"Dev score {primary_score}")
 
-    col1.metric("Total SKUs Forecasted", f"{total_skus:,}")
-    col2.metric("Total 8-Week Demand", f"{total_demand:,.0f} units")
-    col3.metric("Total Recommended Buy", f"{total_buy:,.0f} units")
-
-    col4, col5 = st.columns(2)
-
-    col4.metric(
-        "Average Weekly Demand",
-        f"{average_weekly_demand:,.2f} units"
+    tab_overview, tab_sku, tab_buy, tab_bench = st.tabs(
+        ["Portfolio Overview", "SKU Explorer", "Buy Override & Export", "Holdout & Costs"]
     )
+    with tab_overview:
+        _render_overview_tab(filtered, ctx["least_conf_df"])  # type: ignore[arg-type]
+    with tab_sku:
+        _render_sku_explorer_tab(selected_sku, summary_df, ctx)
+    with tab_buy:
+        _render_buy_override_tab(selected_sku, summary_df)
+    with tab_bench:
+        _render_benchmark_tab(ctx, p50_reconciled)
 
-    col5.metric(
-        "Low-Confidence SKUs",
-        f"{int(low_confidence_count)}"
-    )
 
-else:
-    st.warning("Forecast metrics are unavailable.")
+if __name__ == "__main__":
+    main()
