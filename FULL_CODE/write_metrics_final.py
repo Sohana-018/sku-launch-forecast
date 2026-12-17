@@ -3,7 +3,7 @@
 Reads existing outputs only (no retraining):
   - artifacts/dev_holdout.json, artifacts/calibration.json, artifacts/R4_dev_predictions.csv
   - the pack's dev_truth.csv (summed to national per sku_id/week_number, as run.py does)
-  - ../submission/baseline/R4_dev_predictions.csv (organizers' baseline on dev), if present
+  - artifacts/baseline/R4_dev_predictions.csv (organizers' baseline on dev), if present
   - artifacts/model_bundle.joblib + new_skus.csv, only to count low-confidence new SKUs
 
 All metrics come from calibrate.interval_metrics(), the same function run.py reports with.
