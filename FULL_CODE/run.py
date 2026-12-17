@@ -758,27 +758,42 @@ def _write_metrics_final(args, dev_holdout_out: str, dev_preds_out: str, submiss
     return rc
 
 
-def _write_least_confident(args, submission: str) -> None:
-    """Write least_confident_10.csv via write_least_confident.main() at the end of a successful run.
+def _write_sku_outputs(args, submission: str) -> None:
+    """At the end of a successful run, write buy.csv, explanations.csv and least_confident_10.csv.
 
-    Goes to FULL_CODE/least_confident_10.csv for the default submission path, otherwise beside
-    --output. A failure is reported loudly but does not fail the run: the submission is already
-    written and checked.
+    They go to FULL_CODE/ for the default submission path, otherwise beside --output. buy.csv is
+    written first because write_least_confident.py cross-checks against it. A failure is reported
+    loudly but does not fail the run: the submission is already written and checked.
     """
+    import write_buy_explanations
     import write_least_confident
 
     if Path(args.output).resolve() == predict_mod.DEFAULT_SUBMISSION_PATH.resolve():
-        out = write_least_confident.DEFAULT_OUTPUT_PATH
+        out_dir = write_least_confident.DEFAULT_OUTPUT_PATH.parent
     else:
-        out = Path(args.output).parent / write_least_confident.DEFAULT_OUTPUT_PATH.name
-    lc_argv = [
+        out_dir = Path(args.output).parent
+    buy_out = out_dir / write_buy_explanations.DEFAULT_BUY_PATH.name
+    common = [
         "--submission", str(submission),
         "--model", str(args.model_out),
         "--calibration", str(args.calibration_out),
-        "--output", str(out),
     ]
     if args.data_dir is not None:
-        lc_argv += ["--data-dir", str(args.data_dir)]
+        common += ["--data-dir", str(args.data_dir)]
+
+    be_argv = common + [
+        "--buy-out", str(buy_out),
+        "--explanations-out", str(out_dir / write_buy_explanations.DEFAULT_EXPLANATIONS_PATH.name),
+    ]
+    if args.buy_ratios_out is not None:
+        be_argv += ["--buy-ratios", str(args.buy_ratios_out)]
+    if write_buy_explanations.main(be_argv) != 0:
+        print("WARNING: buy.csv / explanations.csv were not written; see message above.", file=sys.stderr)
+
+    lc_argv = common + [
+        "--buy-csv", str(buy_out),
+        "--output", str(out_dir / write_least_confident.DEFAULT_OUTPUT_PATH.name),
+    ]
     if write_least_confident.main(lc_argv) != 0:
         print("WARNING: least_confident_10.csv was not written; see message above.", file=sys.stderr)
 
@@ -921,7 +936,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Buy ratios     : {loaded['artifacts']['buy_ratios']}")
         print(f"Submission     : {loaded['artifacts']['submission']} ({val['rows']} rows, {val['skus']} SKUs)")
         _print_official_check(val)
-        _write_least_confident(args, loaded["artifacts"]["submission"])
+        _write_sku_outputs(args, loaded["artifacts"]["submission"])
         return 0
 
     # Dev holdout and metrics_final.json run by default, beside the model bundle.
@@ -1022,7 +1037,7 @@ def main(argv: list[str] | None = None) -> int:
         rc = _write_metrics_final(args, dev_holdout_out, dev_preds_out, summary["artifacts"]["submission"])
         if rc != 0:
             return rc
-    _write_least_confident(args, summary["artifacts"]["submission"])
+    _write_sku_outputs(args, summary["artifacts"]["submission"])
     return 0
 
 

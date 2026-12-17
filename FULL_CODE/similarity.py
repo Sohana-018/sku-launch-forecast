@@ -217,7 +217,9 @@ def find_neighbours(
         pool_idx = np.delete(pool_idx, exclude_index)
         sku_ids = np.delete(sku_ids, exclude_index)
 
-    distances = np.linalg.norm(pool - target, axis=1)
+    # Round before sorting so distances that differ only by floating-point noise tie exactly
+    # and the sku_id tie-break decides, giving the same neighbours on every machine.
+    distances = np.round(np.linalg.norm(pool - target, axis=1), 9)
     order = np.lexsort((sku_ids, distances))[:k]
     return pool_idx[order], distances[order]
 

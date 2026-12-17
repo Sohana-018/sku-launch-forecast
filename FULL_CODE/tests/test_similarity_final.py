@@ -354,6 +354,32 @@ def test_find_neighbours_final_breaks_ties_by_sku_id_ascending():
         assert pool_df.iloc[idx_ex[tied_pos]]["sku_id"].tolist() == ["SKU-A", "SKU-Z"]
 
 
+def test_find_neighbours_final_ties_within_float_noise_use_sku_id():
+    # Two rows whose distances differ only in the last float digit, e.g.
+    # 1.545933960015825 vs 1.5459339600158253. The noisier (larger) one has the smaller sku_id,
+    # so without rounding the sku_id tie-break would never fire.
+    d = 1.545933960015825
+    d_noise = float(np.nextafter(d, np.inf))
+    assert d_noise != d and d_noise - d < 1e-12
+    pool_f = np.array([[d], [d_noise], [3.0]])
+    pool_ids = ["SKU-B", "SKU-A", "SKU-C"]
+    target = np.array([0.0])
+
+    idx, dists = similarity.find_neighbours(target, pool_f, k=3, mode="final", pool_sku_ids=pool_ids)
+    assert [pool_ids[i] for i in idx] == ["SKU-A", "SKU-B", "SKU-C"]
+    assert dists[0] == dists[1] == round(d, 9)
+
+    # Row order in the pool must not matter
+    rev_f, rev_ids = pool_f[::-1], pool_ids[::-1]
+    idx_r, _ = similarity.find_neighbours(target, rev_f, k=2, mode="final", pool_sku_ids=rev_ids)
+    assert [rev_ids[i] for i in idx_r] == ["SKU-A", "SKU-B"]
+
+    # Baseline mode is unchanged: raw distances, no rounding
+    idx_b, dists_b = similarity.find_neighbours(target, pool_f, k=2, mode="baseline")
+    assert idx_b.tolist() == [0, 1]
+    assert dists_b.tolist() == [d, d_noise]
+
+
 def test_find_neighbours_final_requires_pool_sku_ids():
     hist = _make_in_memory_history()
     enc = similarity.fit_encoder(hist)
