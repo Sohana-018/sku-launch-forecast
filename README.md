@@ -27,16 +27,15 @@ Given product attributes (`category`, `sub_category`, `colour`, `material`, `pri
 
 ## Data Setup
 
-Place the competition pack CSVs inside `data/` at the repository root (or extract the organiser bundle into `pack/` so CSVs sit in `pack/data/`):
+Point `R4_DATA` at the pack's data folder, or copy the pack CSVs into `data/`, which is where `data.py` looks by default. Leaving them in `pack/data/` breaks the app and the dev comparison.
+
+Expected CSVs:
 
 - `sku_attributes_history.csv`
 - `weekly_sales_history.csv`
 - `new_skus.csv`
 - `holiday_calendar.csv`
 - `dev_truth.csv`
-- `sample_sales.csv` (synthetic demo dataset used by `FULL_CODE/app.py` and `FULL_CODE/forecast.ipynb`)
-
-The data loader resolves `R4_DATA` (if set), then `data/`, then `pack/data/`.
 
 ---
 
@@ -102,7 +101,9 @@ Optional commands (from inside `FULL_CODE/`):
 
 ## Interactive Demo App & Notebook
 
-Launch the Streamlit demo from inside `FULL_CODE/` (uses synthetic `../data/sample_sales.csv` and displays analogue curves, confidence badges, `P10`–`P90` bands, SHAP drivers, and buy quantities):
+`forecast.ipynb` is a synthetic method demo on `tests/fixtures/sample_sales.csv`; the submitted results come from `run.py`, and `app.py` reads the pack data or the committed CSVs.
+
+Launch the Streamlit dashboard from inside `FULL_CODE/`:
 
 ```bash
 cd FULL_CODE
