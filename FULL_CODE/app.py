@@ -121,70 +121,73 @@ st.divider()
 st.header("📊 Naive vs Model Comparison")
 
 try:
-    import compare_models
-
-    baseline_path = ROOT_DIR / "submission" / "baseline" / "R4_dev_predictions.csv"
-    model_path = CODE_DIR / "artifacts" / "R4_dev_predictions.csv"
     truth_path = ROOT_DIR / "data" / "dev_truth.csv"
+    if not truth_path.is_file():
+        st.caption("The baseline comparison needs dev_truth.csv.")
+    else:
+        import compare_models
 
-    baseline_df = pd.read_csv(baseline_path)
-    model_df = pd.read_csv(model_path)
+        baseline_path = CODE_DIR / "artifacts" / "baseline" / "R4_dev_predictions.csv"
+        model_path = CODE_DIR / "artifacts" / "R4_dev_predictions.csv"
 
-    truth_df = compare_models.load_truth(truth_path)
+        baseline_df = pd.read_csv(baseline_path)
+        model_df = pd.read_csv(model_path)
 
-    baseline_result = compare_models.score(
-        compare_models.validate_submission(baseline_df),
-        truth_df
-    )
+        truth_df = compare_models.load_truth(truth_path)
 
-    model_result = compare_models.score(
-        compare_models.validate_submission(model_df),
-        truth_df
-    )
+        baseline_result = compare_models.score(
+            compare_models.validate_submission(baseline_df),
+            truth_df
+        )
 
-    st.success("Both models evaluated successfully!")
+        model_result = compare_models.score(
+            compare_models.validate_submission(model_df),
+            truth_df
+        )
 
-    comparison = pd.DataFrame({
-        "Metric": ["WAPE ↓", "Coverage", "Primary Score ↑"],
-        "Baseline": [
-            baseline_result["wape"],
-            baseline_result["coverage"],
-            baseline_result["primary_score"]
-        ],
-        "Our Model": [
-            model_result["wape"],
-            model_result["coverage"],
-            model_result["primary_score"]
-        ]
-    })
+        st.success("Both models evaluated successfully!")
 
-    st.dataframe(
-        comparison.style.format({
-            "Baseline": "{:.4f}",
-            "Our Model": "{:.4f}"
-        }),
-        use_container_width=True,
-        hide_index=True
-    )
+        comparison = pd.DataFrame({
+            "Metric": ["WAPE ↓", "Coverage", "Primary Score ↑"],
+            "Baseline": [
+                baseline_result["wape"],
+                baseline_result["coverage"],
+                baseline_result["primary_score"]
+            ],
+            "Our Model": [
+                model_result["wape"],
+                model_result["coverage"],
+                model_result["primary_score"]
+            ]
+        })
 
-    col1, col2, col3 = st.columns(3)
+        st.dataframe(
+            comparison.style.format({
+                "Baseline": "{:.4f}",
+                "Our Model": "{:.4f}"
+            }),
+            use_container_width=True,
+            hide_index=True
+        )
 
-    col1.metric(
-        "Model WAPE",
-        f"{model_result['wape']:.4f}",
-        f"{baseline_result['wape'] - model_result['wape']:.4f} improvement"
-    )
+        col1, col2, col3 = st.columns(3)
 
-    col2.metric(
-        "Model Coverage",
-        f"{model_result['coverage']:.2%}"
-    )
+        col1.metric(
+            "Model WAPE",
+            f"{model_result['wape']:.4f}",
+            f"{baseline_result['wape'] - model_result['wape']:.4f} improvement"
+        )
 
-    col3.metric(
-        "Primary Score",
-        f"{model_result['primary_score']:.4f}",
-        f"+{model_result['primary_score'] - baseline_result['primary_score']:.4f}"
-    )
+        col2.metric(
+            "Model Coverage",
+            f"{model_result['coverage']:.2%}"
+        )
+
+        col3.metric(
+            "Primary Score",
+            f"{model_result['primary_score']:.4f}",
+            f"+{model_result['primary_score'] - baseline_result['primary_score']:.4f}"
+        )
 
 except Exception as e:
     st.error(f"Could not generate model comparison: {e}")
