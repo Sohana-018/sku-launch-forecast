@@ -375,11 +375,11 @@ def write_least_confident_outputs(
     is_partial: bool,
     output_dir: str | Path = CODE_ROOT / "outputs",
 ) -> tuple[Path, Path]:
-    """Write outputs/least_confident_10.csv and outputs/least_confident_10.md."""
+    """Write outputs/uncertainty_detail.csv and outputs/uncertainty_detail.md."""
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    csv_path = out_dir / "least_confident_10.csv"
-    md_path = out_dir / "least_confident_10.md"
+    csv_path = out_dir / "uncertainty_detail.csv"
+    md_path = out_dir / "uncertainty_detail.md"
 
     csv_cols = [
         "rank",
