@@ -243,7 +243,8 @@ EXPECTED_LOO_FIRST5 = [
 
 @pytest.fixture(scope="module")
 def sample_pool():
-    df = pd.read_csv(REPO_ROOT / "data" / "sample_sales.csv")
+    FIXTURE = Path(__file__).resolve().parent / "fixtures" / "sample_sales.csv"
+    df = pd.read_csv(FIXTURE)
     pool_features = np.array([similarity.features(r, mode="baseline") for r in df.itertuples()])
     pool_sales = df[WEEKS].to_numpy(dtype=float)
     cat_avg = {
