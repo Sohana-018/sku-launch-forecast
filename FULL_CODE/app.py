@@ -38,8 +38,8 @@ CUSTOM_CSS = """
     padding-bottom: 1.5rem;
 }
 div[data-testid="stMetric"] {
-    background: rgba(128, 128, 128, 0.08);
-    border: 1px solid rgba(128, 128, 128, 0.22);
+    background: #1e293b;
+    border: 1px solid #334155;
     border-radius: 10px;
     padding: 0.75rem 0.95rem;
 }
@@ -67,6 +67,28 @@ div[data-testid="stMetric"] {
 }
 </style>
 """
+
+
+def _style_table(
+    df: pd.DataFrame,
+    low_conf_col: str | None = None,
+) -> "pd.io.formats.style.Styler":
+    """Apply slate-800 theme styling (with subtle amber highlight for low-confidence rows)."""
+    styler = df.style.set_properties(
+        **{
+            "background-color": "#1e293b",
+            "color": "#e2e8f0",
+            "border-color": "#334155",
+        }
+    )
+    if low_conf_col and low_conf_col in df.columns:
+        def _highlight_row(row: pd.Series) -> list[str]:
+            if bool(row[low_conf_col]):
+                return ["background-color: rgba(245, 158, 11, 0.14); color: #fde68a"] * len(row)
+            return [""] * len(row)
+
+        styler = styler.apply(_highlight_row, axis=1)
+    return styler
 
 
 def _pretty_driver_label(name: str) -> str:
@@ -336,7 +358,7 @@ def _render_overview_tab(
             st.altair_chart(lc_chart, width="stretch")
         with col_tbl:
             st.dataframe(
-                lc_view,
+                _style_table(lc_view, low_conf_col="is_low_conf"),
                 width="stretch",
                 hide_index=True,
                 column_config={
@@ -406,7 +428,7 @@ def _render_overview_tab(
         if c in filtered_summary.columns
     ]
     st.dataframe(
-        filtered_summary[display_cols],
+        _style_table(filtered_summary[display_cols], low_conf_col="is_low_conf"),
         width="stretch",
         hide_index=True,
         column_config={
@@ -493,7 +515,13 @@ def _render_sku_explorer_tab(
         st.altair_chart(alt.layer(*layers).properties(height=300), width="stretch")
 
         with st.expander("Weekly forecast table"):
-            st.dataframe(sku_weeks, width="stretch", hide_index=True)
+            st.dataframe(
+                _style_table(sku_weeks).format(
+                    {col: "{:,.1f}" for col in ("p10", "p50", "p90", "analogue_blend") if col in sku_weeks.columns}
+                ),
+                width="stretch",
+                hide_index=True,
+            )
 
     with col_right:
         st.markdown("#### Confidence & Uncertainty")
@@ -616,7 +644,8 @@ def _render_buy_override_tab(selected_sku: str, summary_df: pd.DataFrame) -> Non
 
     if st.session_state.override_history:
         st.subheader("Recent Quantity Overrides")
-        st.dataframe(pd.DataFrame(st.session_state.override_history), width="stretch", hide_index=True)
+        ov_df = pd.DataFrame(st.session_state.override_history)
+        st.dataframe(_style_table(ov_df), width="stretch", hide_index=True)
     else:
         st.info("No manual overrides recorded in this session.")
 
@@ -673,7 +702,7 @@ def _render_benchmark_tab(ctx: dict[str, object], p50_reconciled: bool) -> None:
     c2.metric("Model Coverage", f"{mm['coverage']:.2%}", f"Target {TARGET_COVERAGE:.0%}")
     c3.metric("Primary Score", f"{mm['primary_score']:.4f}", f"{mm['primary_score'] - bm['primary_score']:+.4f} vs baseline")
     st.dataframe(
-        comp_tbl.style.format({"Organizers' Baseline": "{:.4f}", "Final Model": "{:.4f}"}),
+        _style_table(comp_tbl).format({"Organizers' Baseline": "{:.4f}", "Final Model": "{:.4f}"}),
         width="stretch",
         hide_index=True,
     )
