@@ -1,0 +1,87 @@
+"""Streamlit AppTest and reconciliation checks for FULL_CODE/app.py."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import sys
+import tomllib
+
+import pandas as pd
+import pytest
+from streamlit.testing.v1 import AppTest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import app as app_mod  # noqa: E402
+
+
+def test_streamlit_config_uses_minimal_toolbar():
+    cfg_path = ROOT / ".streamlit" / "config.toml"
+    assert cfg_path.is_file()
+    parsed = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+    assert parsed.get("client", {}).get("toolbarMode") == "minimal"
+
+
+def test_app_renders_cleanly_without_pack_data_or_rupee_signs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    empty_data = tmp_path / "empty_data"
+    empty_data.mkdir()
+    monkeypatch.setenv("R4_DATA", str(empty_data))
+
+    at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60).run()
+    assert not at.exception
+    assert not at.error
+
+    metric_map = {m.label: m.value for m in at.metric}
+    assert metric_map["Forecasted SKUs"] == "150"
+    assert metric_map["8-Week P50 Demand"] == "335,212 units"
+    assert metric_map["Recommended Buy"] == "415,180 units"
+    assert metric_map["Low-Confidence SKUs"] == "33"
+    assert metric_map["Model WAPE"] == "0.4109"
+    assert metric_map["Model Coverage"] == "78.62%"
+    assert metric_map["Primary Score"] == "0.6740"
+    # Without dev_truth.csv, money/cost metrics are left out cleanly
+    assert "Baseline Cost" not in metric_map
+    assert "Our Model Cost" not in metric_map
+
+    # Top-10 table must stay wired to least_confident_10.csv
+    lc_expected = pd.read_csv(ROOT / "least_confident_10.csv", dtype={"sku_id": str})
+    top10_rendered = at.dataframe[0].value
+    assert list(top10_rendered["sku_id"]) == list(lc_expected["sku_id"])
+
+    # No invented currency symbol anywhere in rendered widgets
+    all_text = [
+        *(str(x.value) for x in at.metric),
+        *(str(x.value) for x in at.markdown),
+        *(str(x.value) for x in at.caption),
+        *(str(x.value) for x in at.info),
+    ]
+    assert not any("₹" in txt for txt in all_text)
+
+    # Interactive override button records an override row
+    at.button[0].click().run()
+    assert not at.exception
+    assert any("Override saved" in s.value for s in at.success)
+
+
+def test_reconcile_dev_costs_requires_matching_skus():
+    base = pd.read_csv(ROOT / "artifacts" / "baseline" / "R4_dev_predictions.csv", dtype={"sku_id": str})
+    model = pd.read_csv(ROOT / "artifacts" / "R4_dev_predictions.csv", dtype={"sku_id": str})
+    truth = pd.DataFrame(
+        {
+            "sku_id": base["sku_id"],
+            "week_number": base["week_number"],
+            "actual_units": base["p50"].round().astype(float),
+        }
+    )
+
+    ok = app_mod._reconcile_dev_costs(truth, base, model)
+    assert ok["costs_reconciled"] is True
+    assert ok["n_skus"] == 107
+
+    # Dropping one SKU from truth must fail reconciliation so money is omitted
+    first_sku = truth["sku_id"].iloc[0]
+    mismatched_truth = truth[truth["sku_id"] != first_sku].copy()
+    bad = app_mod._reconcile_dev_costs(mismatched_truth, base, model)
+    assert bad["costs_reconciled"] is False
