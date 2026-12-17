@@ -732,6 +732,57 @@ def _print_official_check(val: dict) -> None:
         )
 
 
+def _write_metrics_final(args, dev_holdout_out: str, dev_preds_out: str, submission: str) -> int:
+    """Write metrics_final.json via write_metrics_final.main(); returns its exit code (0 when skipped)."""
+    metrics_dir = Path(args.calibration_out).parent
+    if args.dev_truth is not None:
+        print(
+            "metrics_final  : SKIPPED (custom --dev-truth; write_metrics_final.py scores against "
+            "<data-dir>/dev_truth.csv)"
+        )
+        return 0
+    if Path(dev_holdout_out).parent != metrics_dir or Path(dev_preds_out).parent != metrics_dir:
+        print(
+            "metrics_final  : SKIPPED (calibration, dev holdout and dev predictions must share one "
+            "folder for write_metrics_final.py)"
+        )
+        return 0
+    import write_metrics_final  # lazy: write_metrics_final imports run
+
+    metrics_argv = ["--artifacts-dir", str(metrics_dir), "--submission", str(submission)]
+    if args.data_dir is not None:
+        metrics_argv += ["--data-dir", str(args.data_dir)]
+    rc = write_metrics_final.main(metrics_argv)
+    if rc != 0:
+        print("ERROR: write_metrics_final.py failed; see message above.", file=sys.stderr)
+    return rc
+
+
+def _write_least_confident(args, submission: str) -> None:
+    """Write least_confident_10.csv via write_least_confident.main() at the end of a successful run.
+
+    Goes to FULL_CODE/least_confident_10.csv for the default submission path, otherwise beside
+    --output. A failure is reported loudly but does not fail the run: the submission is already
+    written and checked.
+    """
+    import write_least_confident
+
+    if Path(args.output).resolve() == predict_mod.DEFAULT_SUBMISSION_PATH.resolve():
+        out = write_least_confident.DEFAULT_OUTPUT_PATH
+    else:
+        out = Path(args.output).parent / write_least_confident.DEFAULT_OUTPUT_PATH.name
+    lc_argv = [
+        "--submission", str(submission),
+        "--model", str(args.model_out),
+        "--calibration", str(args.calibration_out),
+        "--output", str(out),
+    ]
+    if args.data_dir is not None:
+        lc_argv += ["--data-dir", str(args.data_dir)]
+    if write_least_confident.main(lc_argv) != 0:
+        print("WARNING: least_confident_10.csv was not written; see message above.", file=sys.stderr)
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint for executing the full RT-04 training, calibration, and submission pipeline."""
     parser = argparse.ArgumentParser(
@@ -870,6 +921,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Buy ratios     : {loaded['artifacts']['buy_ratios']}")
         print(f"Submission     : {loaded['artifacts']['submission']} ({val['rows']} rows, {val['skus']} SKUs)")
         _print_official_check(val)
+        _write_least_confident(args, loaded["artifacts"]["submission"])
         return 0
 
     # Dev holdout and metrics_final.json run by default, beside the model bundle.
@@ -967,31 +1019,10 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     if run_default_dev:
-        metrics_dir = Path(args.calibration_out).parent
-        if args.dev_truth is not None:
-            print(
-                "metrics_final  : SKIPPED (custom --dev-truth; write_metrics_final.py scores against "
-                "<data-dir>/dev_truth.csv)"
-            )
-            return 0
-        if Path(dev_holdout_out).parent != metrics_dir or Path(dev_preds_out).parent != metrics_dir:
-            print(
-                "metrics_final  : SKIPPED (calibration, dev holdout and dev predictions must share one "
-                "folder for write_metrics_final.py)"
-            )
-            return 0
-        import write_metrics_final  # lazy: write_metrics_final imports run
-
-        metrics_argv = [
-            "--artifacts-dir", str(metrics_dir),
-            "--submission", str(summary["artifacts"]["submission"]),
-        ]
-        if args.data_dir is not None:
-            metrics_argv += ["--data-dir", str(args.data_dir)]
-        rc = write_metrics_final.main(metrics_argv)
+        rc = _write_metrics_final(args, dev_holdout_out, dev_preds_out, summary["artifacts"]["submission"])
         if rc != 0:
-            print("ERROR: write_metrics_final.py failed; see message above.", file=sys.stderr)
             return rc
+    _write_least_confident(args, summary["artifacts"]["submission"])
     return 0
 
 
