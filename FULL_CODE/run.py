@@ -746,6 +746,15 @@ def main(argv: list[str] | None = None) -> int:
         help="Print underlying data.build_training_table() summary output.",
     )
     parser.add_argument(
+        "--confidence-fallback",
+        action="store_true",
+        default=False,
+        help=(
+            "Blend low-confidence SKUs 50/50 with their category average curve "
+            "(config.LOW_CONF_BLEND_WEIGHT). Default: off."
+        ),
+    )
+    parser.add_argument(
         "--mode",
         default=None,
         help=f"Forecasting mode (default: config.MODE={MODE!r}; only 'final' is permitted).",
@@ -763,6 +772,7 @@ def main(argv: list[str] | None = None) -> int:
             dev_holdout_path=args.dev_holdout_out,
             dev_truth_path=args.dev_truth,
             mode=selected_mode,
+            use_confidence_fallback=args.confidence_fallback,
             expected_skus=args.expected_skus,
             evaluate_script=args.evaluate_script,
             require_official_check=args.require_official_check,

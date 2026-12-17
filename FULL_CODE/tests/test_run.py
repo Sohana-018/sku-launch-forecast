@@ -1055,3 +1055,16 @@ def test_dev_holdout_dev_preds_out_is_additive_only(
     ])
     assert rc_solo == 0
     pd.testing.assert_frame_equal(preds_df, pd.read_csv(solo_preds, dtype={"sku_id": str}))
+
+
+def test_confidence_fallback_flag_parses_and_defaults_off(monkeypatch: pytest.MonkeyPatch):
+    captured: list[bool] = []
+
+    def _capture(**kwargs):
+        captured.append(kwargs["use_confidence_fallback"])
+        raise ValueError("stop after parsing")
+
+    monkeypatch.setattr(run_mod, "run_pipeline", _capture)
+    assert run_mod.main([]) == 1
+    assert run_mod.main(["--confidence-fallback"]) == 1
+    assert captured == [False, True]
