@@ -30,7 +30,7 @@ import run as run_mod
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_ARTIFACTS_DIR = ROOT / "artifacts"
-DEFAULT_BASELINE_DEV_PATH = ROOT.parent / "submission" / "baseline" / "R4_dev_predictions.csv"
+DEFAULT_BASELINE_DEV_PATH = DEFAULT_ARTIFACTS_DIR / "baseline" / "R4_dev_predictions.csv"
 DEFAULT_SUBMISSION_PATH = ROOT.parent / "submission" / "R4_predictions.csv"
 
 METRIC_FIELDS = ("wape", "coverage", "coverage_error", "scaled_interval_score", "primary_score")
