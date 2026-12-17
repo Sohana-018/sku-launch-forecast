@@ -1,0 +1,129 @@
+{
+  "generated_at": "2026-12-17T02:01:13+00:00",
+  "generated_by": "FULL_CODE/write_metrics_final.py",
+  "run_ids": {
+    "dev_holdout": "88b382c2-2374-4197-a8fe-8891c4a31cdc",
+    "calibration": "88b382c2-2374-4197-a8fe-8891c4a31cdc"
+  },
+  "dev_holdout": {
+    "n_train_skus": 712,
+    "n_dev_skus": 107,
+    "train_cutoff": "2025-07-07",
+    "q": 0.04515,
+    "holdout_before": {
+      "wape": 0.4109,
+      "coverage": 0.7605,
+      "coverage_error": -0.0395,
+      "scaled_interval_score": 2.0138,
+      "primary_score": 0.6656
+    },
+    "holdout_after": {
+      "wape": 0.4109,
+      "coverage": 0.7862,
+      "coverage_error": -0.0138,
+      "scaled_interval_score": 2.0041,
+      "primary_score": 0.674
+    }
+  },
+  "train_oof": {
+    "q": 0.037665,
+    "before": {
+      "wape": 0.4205,
+      "coverage": 0.7712,
+      "coverage_error": -0.0288,
+      "scaled_interval_score": 2.0449,
+      "primary_score": 0.662
+    },
+    "after": {
+      "wape": 0.4205,
+      "coverage": 0.8001,
+      "coverage_error": 0.0001,
+      "scaled_interval_score": 2.0416,
+      "primary_score": 0.6711
+    },
+    "cross_fitted_oof_after": {
+      "wape": 0.4205,
+      "coverage": 0.8004,
+      "coverage_error": 0.0004,
+      "scaled_interval_score": 2.0425,
+      "primary_score": 0.671
+    }
+  },
+  "organizers_baseline_dev": {
+    "source": "submission/baseline/R4_dev_predictions.csv",
+    "n_dev_skus": 107,
+    "metrics": {
+      "wape": 0.4455,
+      "coverage": 0.7138,
+      "coverage_error": -0.0862,
+      "scaled_interval_score": 2.1352,
+      "primary_score": 0.6257
+    }
+  },
+  "confidence_fallback_test": {
+    "source": "Measured on 2026-12-17 from two full run.py runs (branch C/low-conf-check), identical except for --confidence-fallback; metrics are dev holdout 'holdout_after' and the same calibrate.interval_metrics() on the low-confidence dev SKUs only. Hard-coded, not recomputed.",
+    "overall_primary_score": {
+      "off": 0.674,
+      "on": 0.671
+    },
+    "low_conf_subset": {
+      "n_dev_skus": 15,
+      "primary_score": {
+        "off": 0.6977,
+        "on": 0.6125
+      }
+    },
+    "q": {
+      "off": 0.037665,
+      "on": 0.097805
+    },
+    "decision": "off"
+  },
+  "five_worst_dev_skus": [
+    {
+      "sku_id": "SKU-1SANU9U1",
+      "predicted_total": 7677.3534,
+      "actual_total": 17120.0,
+      "error": 9442.6466,
+      "is_low_conf": false,
+      "inside_band_share": 0.25
+    },
+    {
+      "sku_id": "SKU-C4U0DCF2",
+      "predicted_total": 4842.402,
+      "actual_total": 12137.0,
+      "error": 7294.598,
+      "is_low_conf": false,
+      "inside_band_share": 0.25
+    },
+    {
+      "sku_id": "SKU-3ZA1ILA7",
+      "predicted_total": 4454.801,
+      "actual_total": 9296.0,
+      "error": 4841.199,
+      "is_low_conf": false,
+      "inside_band_share": 0.375
+    },
+    {
+      "sku_id": "SKU-MRFVUXN6",
+      "predicted_total": 9508.9126,
+      "actual_total": 5232.0,
+      "error": 4276.9126,
+      "is_low_conf": false,
+      "inside_band_share": 1.0
+    },
+    {
+      "sku_id": "SKU-7SZ7AZCA",
+      "predicted_total": 2408.4698,
+      "actual_total": 6555.0,
+      "error": 4146.5302,
+      "is_low_conf": false,
+      "inside_band_share": 0.0
+    }
+  ],
+  "low_conf_new_skus": {
+    "n_low_conf": 33,
+    "n_new_skus": 150,
+    "source": "artifacts/model_bundle.joblib re-inference, verified equal to submission/R4_predictions.csv"
+  }
+}
