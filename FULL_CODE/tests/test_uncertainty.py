@@ -365,3 +365,57 @@ def test_unseen_gt_zero_always_included_in_reasons():
         assert row["reason_1"] != row["reason_2"]
         # Other reason must come from the largest remaining component (range_width here: 0 to 800 units)
         assert "The forecast range is wide: 0 to 800 units" in reasons
+
+
+def test_score_one_matches_batch_ranking_and_least_confident_10():
+    import data as data_mod
+    import model as model_mod
+    import predict as predict_mod
+
+    ddir = data_mod.resolve_data_dir()
+    raw_h = pd.read_csv(ddir / "sku_attributes_history.csv", dtype={"sku_id": str})
+    raw_h["sku_id"] = raw_h["sku_id"].astype(str).str.strip()
+    sales = pd.read_csv(ddir / "weekly_sales_history.csv", dtype={"sku_id": str})
+    new_skus = predict_mod.load_new_skus_table(ddir / "new_skus.csv")
+    sub = pd.read_csv(ROOT.parent / "submission" / "R4_predictions.csv", dtype={"sku_id": str})
+
+    curves, elig_attrs = data_mod.build_training_table(
+        attrs_path=ddir / "sku_attributes_history.csv",
+        sales_path=ddir / "weekly_sales_history.csv",
+        calendar_path=ddir / "holiday_calendar.csv",
+        verbose=False,
+    )
+    pool = model_mod.build_analogue_pool(elig_attrs, curves, full_history_attrs=raw_h)
+    bundle = {"pool": pool, "encoder": pool["encoder"], "settings": {"k": 5}}
+
+    batch_df, _ = uncertainty.unsure_score(new_skus, raw_h, sales, predictions_df=sub)
+    sub_tots = sub.groupby("sku_id")[["p10", "p50", "p90"]].sum()
+
+    raw_col_names = ("price_inr", "price_band", "brand_tier", "sub_category", "marketing_spend_flag", "launch_month", "sku_id")
+    scored_rows = []
+    for _, r in new_skus.iterrows():
+        sid = str(r["sku_id"]).strip()
+        t = sub_tots.loc[sid]
+        prediction = {
+            "weeks": [],
+            "total": {"p10": float(t["p10"]), "p50": float(t["p50"]), "p90": float(t["p90"])},
+            "is_low_conf": False,
+            "has_unseen": False,
+            "mean_dist": 0.0,
+        }
+        res = uncertainty.score_one(r.to_dict(), prediction, bundle)
+        assert type(res["score"]) is float and 0.0 <= res["score"] <= 100.0
+        assert res["level"] in {"High", "Medium", "Low"}
+        assert isinstance(res["reasons"], list) and len(res["reasons"]) == 2
+        assert all(isinstance(msg, str) and msg.strip() for msg in res["reasons"])
+        assert res["reasons"][0] != res["reasons"][1]
+        for col_name in raw_col_names:
+            assert all(col_name not in msg for msg in res["reasons"])
+        scored_rows.append({"sku_id": sid, **res})
+
+    ranked = pd.DataFrame(scored_rows).sort_values(["score", "sku_id"], ascending=[False, True]).reset_index(drop=True)
+    assert list(ranked["sku_id"]) == list(batch_df["sku_id"])
+    assert list(ranked["rank"]) == list(range(1, len(new_skus) + 1))
+
+    lc = pd.read_csv(ROOT / "least_confident_10.csv", dtype={"sku_id": str})
+    assert list(ranked.head(10)["sku_id"]) == list(lc["sku_id"])

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import os
 from pathlib import Path
 import sys
@@ -32,6 +33,10 @@ from similarity import (  # noqa: E402
 
 MIN_NAIVE_GROUP = 3
 DEFAULT_LEAST_CONFIDENT_N = 10
+
+_POOL_LOO_CACHE: dict[tuple, tuple[np.ndarray, np.ndarray]] = {}
+_SCORE_ONE_REF_CACHE: dict[tuple, tuple[np.ndarray, tuple[float, float] | None]] = {}
+_DATA_POOL_CACHE: dict[str, tuple[dict, np.ndarray, np.ndarray, np.ndarray]] = {}
 
 
 def _resolve_data_dir() -> Path:
@@ -138,6 +143,106 @@ def _unseen_component(sku: pd.Series, encoder: dict) -> tuple[float, bool, bool]
     return score, unseen_col, unseen_mat
 
 
+def _compute_loo_stats(
+    pool_features: np.ndarray,
+    pool_totals: np.ndarray,
+    pool_ids: np.ndarray | pd.Series,
+    k: int = K_NEIGHBOURS,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute leave-one-out nearest distance and neighbour disagreement across pool SKUs."""
+    n_pool = len(pool_features)
+    k_loo = min(k, max(n_pool - 1, 1))
+    loo_dists = np.zeros(n_pool, dtype=float)
+    loo_disagree = np.zeros(n_pool, dtype=float)
+    if n_pool > 1:
+        for i in range(n_pool):
+            near_idx, near_d = find_neighbours(
+                pool_features[i],
+                pool_features,
+                k=k_loo,
+                exclude_index=i,
+                mode="final",
+                pool_sku_ids=pool_ids,
+            )
+            loo_dists[i] = float(near_d[0])
+            loo_disagree[i] = _raw_disagreement(pool_totals[near_idx])
+    return loo_dists, loo_disagree
+
+
+def _raw_range_width(p10_tot: float, p50_tot: float, p90_tot: float) -> float:
+    """Compute normalized 8-week interval width without division below 1 unit."""
+    spread = float(p90_tot) - float(p10_tot)
+    raw = spread if p50_tot < 1.0 else spread / max(float(p50_tot), 1.0)
+    return float(np.nan_to_num(raw, nan=0.0, posinf=0.0, neginf=0.0))
+
+
+def _score_single_row(
+    sku: pd.Series,
+    encoder: dict,
+    pool_ids: np.ndarray | pd.Series,
+    pool_features: np.ndarray,
+    pool_totals: np.ndarray,
+    loo_dists: np.ndarray,
+    loo_disagree: np.ndarray,
+    c_width: float,
+    p10_tot: float,
+    p50_tot: float,
+    p90_tot: float,
+    is_partial: bool,
+    k: int = K_NEIGHBOURS,
+) -> dict:
+    """Score one SKU row against the history pool and LOO distributions."""
+    k_new = min(k, len(pool_features))
+    q_vec = features(sku, encoder, "final")
+    idx, dists = find_neighbours(
+        q_vec,
+        pool_features,
+        k=k_new,
+        mode="final",
+        pool_sku_ids=pool_ids,
+    )
+    nearest_dist = float(dists[0])
+    nbr_totals = pool_totals[idx]
+    raw_dis = _raw_disagreement(nbr_totals)
+
+    c_dist = _percentile_scale(nearest_dist, loo_dists)
+    c_dis = _percentile_scale(raw_dis, loo_disagree)
+    c_unseen, unseen_col, unseen_mat = _unseen_component(sku, encoder)
+
+    combined = (
+        UNCERTAINTY_WEIGHTS["distance"] * c_dist
+        + UNCERTAINTY_WEIGHTS["disagreement"] * c_dis
+        + UNCERTAINTY_WEIGHTS["unseen"] * c_unseen
+        + UNCERTAINTY_WEIGHTS["range_width"] * float(c_width)
+    )
+    score = float(np.clip(100.0 * combined, 0.0, 100.0))
+    return {
+        "sku_id": sku["sku_id"],
+        "sku_name": sku.get("sku_name", ""),
+        "category": sku["category"],
+        "sub_category": sku["sub_category"],
+        "price_band": sku["price_band"],
+        "colour": sku["colour"],
+        "material": _clean_material(sku["material"]),
+        "distance": c_dist,
+        "disagreement": c_dis,
+        "range_width": float(c_width),
+        "unseen": c_unseen,
+        "unsure_score": score,
+        "is_partial": is_partial,
+        "unseen_colour": unseen_col,
+        "unseen_material": unseen_mat,
+        "nearest_dist": nearest_dist,
+        "raw_disagreement": raw_dis,
+        "n_neighbours_used": int(len(nbr_totals)),
+        "nbr_min_units": float(np.min(nbr_totals)) if len(nbr_totals) else 0.0,
+        "nbr_max_units": float(np.max(nbr_totals)) if len(nbr_totals) else 0.0,
+        "pred_p10_total": float(p10_tot),
+        "pred_p50_total": float(p50_tot),
+        "pred_p90_total": float(p90_tot),
+    }
+
+
 def unsure_score(
     new_skus_df: pd.DataFrame,
     history_df: pd.DataFrame,
@@ -160,25 +265,7 @@ def unsure_score(
         dtype=float,
     )
 
-    n_pool = len(pool_df)
-    k_loo = min(k, max(n_pool - 1, 1))
-    k_new = min(k, n_pool)
-
-    # Leave-one-out history distributions for scaling distance and disagreement (no leakage)
-    loo_dists = np.zeros(n_pool, dtype=float)
-    loo_disagree = np.zeros(n_pool, dtype=float)
-    if n_pool > 1:
-        for i in range(n_pool):
-            near_idx, near_d = find_neighbours(
-                pool_features[i],
-                pool_features,
-                k=k_loo,
-                exclude_index=i,
-                mode="final",
-                pool_sku_ids=pool_ids,
-            )
-            loo_dists[i] = float(near_d[0])
-            loo_disagree[i] = _raw_disagreement(pool_totals[near_idx])
+    loo_dists, loo_disagree = _compute_loo_stats(pool_features, pool_totals, pool_ids, k=k)
 
     is_partial = predictions_df is None
     if not is_partial:
@@ -191,10 +278,10 @@ def unsure_score(
         p10_tot = pred_tot["p10"].to_numpy(dtype=float)
         p50_tot = pred_tot["p50"].to_numpy(dtype=float)
         p90_tot = pred_tot["p90"].to_numpy(dtype=float)
-        spread = p90_tot - p10_tot
-        denom = np.maximum(p50_tot, 1.0)
-        raw_widths = np.where(p50_tot < 1.0, spread, spread / denom)
-        raw_widths = np.nan_to_num(raw_widths, nan=0.0, posinf=0.0, neginf=0.0)
+        raw_widths = np.array(
+            [_raw_range_width(lo, md, hi) for lo, md, hi in zip(p10_tot, p50_tot, p90_tot)],
+            dtype=float,
+        )
         w_min = float(np.min(raw_widths)) if len(raw_widths) else 0.0
         w_max = float(np.max(raw_widths)) if len(raw_widths) else 0.0
         if w_max > w_min:
@@ -207,58 +294,24 @@ def unsure_score(
         p90_tot = np.zeros(len(new_skus_df), dtype=float)
         width_scaled = np.zeros(len(new_skus_df), dtype=float)
 
-    rows = []
-    for pos, (_, sku) in enumerate(new_skus_df.iterrows()):
-        q_vec = features(sku, encoder, "final")
-        idx, dists = find_neighbours(
-            q_vec,
-            pool_features,
-            k=k_new,
-            mode="final",
-            pool_sku_ids=pool_ids,
+    rows = [
+        _score_single_row(
+            sku=sku,
+            encoder=encoder,
+            pool_ids=pool_ids,
+            pool_features=pool_features,
+            pool_totals=pool_totals,
+            loo_dists=loo_dists,
+            loo_disagree=loo_disagree,
+            c_width=float(width_scaled[pos]),
+            p10_tot=float(p10_tot[pos]),
+            p50_tot=float(p50_tot[pos]),
+            p90_tot=float(p90_tot[pos]),
+            is_partial=is_partial,
+            k=k,
         )
-        nearest_dist = float(dists[0])
-        nbr_totals = pool_totals[idx]
-        raw_dis = _raw_disagreement(nbr_totals)
-
-        c_dist = _percentile_scale(nearest_dist, loo_dists)
-        c_dis = _percentile_scale(raw_dis, loo_disagree)
-        c_unseen, unseen_col, unseen_mat = _unseen_component(sku, encoder)
-        c_width = float(width_scaled[pos])
-
-        combined = (
-            UNCERTAINTY_WEIGHTS["distance"] * c_dist
-            + UNCERTAINTY_WEIGHTS["disagreement"] * c_dis
-            + UNCERTAINTY_WEIGHTS["unseen"] * c_unseen
-            + UNCERTAINTY_WEIGHTS["range_width"] * c_width
-        )
-        score = float(np.clip(100.0 * combined, 0.0, 100.0))
-
-        rows.append({
-            "sku_id": sku["sku_id"],
-            "sku_name": sku.get("sku_name", ""),
-            "category": sku["category"],
-            "sub_category": sku["sub_category"],
-            "price_band": sku["price_band"],
-            "colour": sku["colour"],
-            "material": _clean_material(sku["material"]),
-            "distance": c_dist,
-            "disagreement": c_dis,
-            "range_width": c_width,
-            "unseen": c_unseen,
-            "unsure_score": score,
-            "is_partial": is_partial,
-            "unseen_colour": unseen_col,
-            "unseen_material": unseen_mat,
-            "nearest_dist": nearest_dist,
-            "raw_disagreement": raw_dis,
-            "n_neighbours_used": int(len(nbr_totals)),
-            "nbr_min_units": float(np.min(nbr_totals)) if len(nbr_totals) else 0.0,
-            "nbr_max_units": float(np.max(nbr_totals)) if len(nbr_totals) else 0.0,
-            "pred_p10_total": float(p10_tot[pos]),
-            "pred_p50_total": float(p50_tot[pos]),
-            "pred_p90_total": float(p90_tot[pos]),
-        })
+        for pos, (_, sku) in enumerate(new_skus_df.iterrows())
+    ]
 
     out = pd.DataFrame(rows)
     out = out.sort_values(["unsure_score", "sku_id"], ascending=[False, True]).reset_index(drop=True)
@@ -441,17 +494,213 @@ def write_least_confident_outputs(
     return csv_path, md_path
 
 
+def _resolve_pool_for_score_one(bundle: dict | None) -> tuple[dict, np.ndarray, np.ndarray, np.ndarray]:
+    """Extract (encoder, pool_ids, pool_features, pool_totals) from bundle or data directory."""
+    if isinstance(bundle, Mapping) and "pool" in bundle and "encoder" in bundle:
+        pool = bundle["pool"]
+        pool_ids = np.asarray([str(x).strip() for x in pool["sku_ids"]], dtype=str)
+        pool_features = np.asarray(pool["features"], dtype=float)
+        pool_sales = np.asarray(pool["sales"], dtype=float)
+        pool_totals = np.sum(pool_sales, axis=1).astype(float)
+        return bundle["encoder"], pool_ids, pool_features, pool_totals
+
+    data_dir = _resolve_data_dir()
+    cache_key = str(data_dir)
+    if cache_key not in _DATA_POOL_CACHE:
+        history_df = pd.read_csv(data_dir / "sku_attributes_history.csv", dtype={"sku_id": str})
+        weekly_sales_df = pd.read_csv(data_dir / "weekly_sales_history.csv", dtype={"sku_id": str})
+        encoder = fit_encoder(history_df)
+        totals_by_sku = _compute_eight_week_totals(history_df, weekly_sales_df)
+        pool_df = history_df[history_df["sku_id"].isin(totals_by_sku.index)].reset_index(drop=True)
+        pool_ids = pool_df["sku_id"].astype(str).str.strip().to_numpy(dtype=str)
+        pool_totals = totals_by_sku.loc[pool_ids].to_numpy(dtype=float)
+        pool_features = np.asarray([features(row, encoder, "final") for _, row in pool_df.iterrows()], dtype=float)
+        _DATA_POOL_CACHE[cache_key] = (encoder, pool_ids, pool_features, pool_totals)
+    return _DATA_POOL_CACHE[cache_key]
+
+
+def _cached_pool_loo(
+    pool_ids: np.ndarray,
+    pool_features: np.ndarray,
+    pool_totals: np.ndarray,
+    k: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Cached leave-one-out distributions keyed by pool signature."""
+    sig = (
+        len(pool_ids),
+        str(pool_ids[0]) if len(pool_ids) else "",
+        str(pool_ids[-1]) if len(pool_ids) else "",
+        int(k),
+        round(float(np.sum(pool_features)), 6),
+        round(float(np.sum(pool_totals)), 6),
+    )
+    if sig not in _POOL_LOO_CACHE:
+        _POOL_LOO_CACHE[sig] = _compute_loo_stats(pool_features, pool_totals, pool_ids, k=k)
+    return _POOL_LOO_CACHE[sig]
+
+
+def _get_batch_reference(
+    encoder: dict,
+    pool_ids: np.ndarray,
+    pool_features: np.ndarray,
+    pool_totals: np.ndarray,
+    loo_dists: np.ndarray,
+    loo_disagree: np.ndarray,
+    k: int,
+) -> tuple[np.ndarray, tuple[float, float] | None]:
+    """Return (ref_raw_scores, width_bounds) from the 150 new SKUs when available, else pool LOO."""
+    data_dir = _resolve_data_dir()
+    new_path = data_dir / "new_skus.csv"
+    sub_path = ROOT / "submission" / "R4_predictions.csv"
+    if new_path.is_file() and sub_path.is_file():
+        cache_key = (str(data_dir), str(sub_path), sub_path.stat().st_mtime_ns, len(pool_ids), int(k))
+        if cache_key not in _SCORE_ONE_REF_CACHE:
+            new_skus_df = pd.read_csv(new_path, dtype={"sku_id": str})
+            preds_df = pd.read_csv(sub_path, dtype={"sku_id": str})
+            pred_tot = (
+                preds_df.groupby("sku_id", as_index=True)[["p10", "p50", "p90"]]
+                .sum()
+                .reindex(new_skus_df["sku_id"])
+                .fillna(0.0)
+            )
+            p10_tot = pred_tot["p10"].to_numpy(dtype=float)
+            p50_tot = pred_tot["p50"].to_numpy(dtype=float)
+            p90_tot = pred_tot["p90"].to_numpy(dtype=float)
+            raw_widths = np.array(
+                [_raw_range_width(lo, md, hi) for lo, md, hi in zip(p10_tot, p50_tot, p90_tot)],
+                dtype=float,
+            )
+            w_min = float(np.min(raw_widths)) if len(raw_widths) else 0.0
+            w_max = float(np.max(raw_widths)) if len(raw_widths) else 0.0
+            if w_max > w_min:
+                width_scaled = (raw_widths - w_min) / (w_max - w_min)
+            else:
+                width_scaled = np.zeros_like(raw_widths)
+
+            ref_scores = np.array(
+                [
+                    _score_single_row(
+                        sku=sku,
+                        encoder=encoder,
+                        pool_ids=pool_ids,
+                        pool_features=pool_features,
+                        pool_totals=pool_totals,
+                        loo_dists=loo_dists,
+                        loo_disagree=loo_disagree,
+                        c_width=float(width_scaled[pos]),
+                        p10_tot=float(p10_tot[pos]),
+                        p50_tot=float(p50_tot[pos]),
+                        p90_tot=float(p90_tot[pos]),
+                        is_partial=False,
+                        k=k,
+                    )["unsure_score"]
+                    for pos, (_, sku) in enumerate(new_skus_df.iterrows())
+                ],
+                dtype=float,
+            )
+            _SCORE_ONE_REF_CACHE[cache_key] = (ref_scores, (w_min, w_max))
+        return _SCORE_ONE_REF_CACHE[cache_key]
+
+    # Fallback when disk pack/submission files are absent (e.g. small isolated unit test)
+    c_dists = np.array([_percentile_scale(float(d), loo_dists) for d in loo_dists], dtype=float)
+    c_disagrees = np.array([_percentile_scale(float(d), loo_disagree) for d in loo_disagree], dtype=float)
+    fallback_scores = np.clip(
+        100.0 * (UNCERTAINTY_WEIGHTS["distance"] * c_dists + UNCERTAINTY_WEIGHTS["disagreement"] * c_disagrees),
+        0.0,
+        100.0,
+    )
+    return fallback_scores, None
+
+
+def _extract_prediction_totals(prediction: Mapping | None) -> tuple[float, float, float, bool]:
+    """Read 8-week (p10, p50, p90) totals from prediction['total'] or sum prediction['weeks']."""
+    if not isinstance(prediction, Mapping):
+        return 0.0, 0.0, 0.0, True
+    total = prediction.get("total")
+    if isinstance(total, Mapping) and all(q in total for q in ("p10", "p50", "p90")):
+        return float(total["p10"]), float(total["p50"]), float(total["p90"]), False
+    weeks = prediction.get("weeks")
+    if isinstance(weeks, list) and weeks:
+        p10 = sum(float(w.get("p10", 0.0)) for w in weeks)
+        p50 = sum(float(w.get("p50", 0.0)) for w in weeks)
+        p90 = sum(float(w.get("p90", 0.0)) for w in weeks)
+        return float(p10), float(p50), float(p90), False
+    return 0.0, 0.0, 0.0, True
+
+
+def _confidence_level_from_percentile(pct_score: float) -> str:
+    """Map 0-100 uncertainty percentile to High/Medium/Low confidence by thirds (no 3-tier batch cutoff exists)."""
+    if pct_score >= 200.0 / 3.0:
+        return "Low"
+    if pct_score >= 100.0 / 3.0:
+        return "Medium"
+    return "High"
+
+
 def score_one(product_row, prediction=None, bundle=None) -> dict:
-    """Return a fixture uncertainty summary (score 0-100, level, 2 reasons, rank out of 150)."""
-    _ = (product_row, prediction, bundle)
+    """Compute percentile uncertainty score (0-100), High/Medium/Low level, and two plain-English reasons."""
+    encoder, pool_ids, pool_features, pool_totals = _resolve_pool_for_score_one(bundle)
+    k = int(bundle.get("settings", {}).get("k", K_NEIGHBOURS)) if isinstance(bundle, Mapping) else K_NEIGHBOURS
+    loo_dists, loo_disagree = _cached_pool_loo(pool_ids, pool_features, pool_totals, k=k)
+    ref_scores, width_bounds = _get_batch_reference(
+        encoder, pool_ids, pool_features, pool_totals, loo_dists, loo_disagree, k=k
+    )
+
+    row_dict = dict(product_row) if isinstance(product_row, Mapping) else product_row.to_dict()
+    if not str(row_dict.get("sku_id") or "").strip():
+        row_dict["sku_id"] = "NEW-0001"
+    if row_dict.get("launch_month") is None or pd.isna(row_dict.get("launch_month")):
+        if row_dict.get("launch_date"):
+            row_dict["launch_month"] = int(pd.Timestamp(row_dict["launch_date"]).month)
+    sku_series = pd.Series(row_dict)
+
+    p10_tot, p50_tot, p90_tot, pred_missing = _extract_prediction_totals(prediction)
+    is_partial = pred_missing or (width_bounds is None)
+    if not is_partial and width_bounds is not None:
+        w_min, w_max = width_bounds
+        if w_max > w_min:
+            raw_w = _raw_range_width(p10_tot, p50_tot, p90_tot)
+            c_width = float(np.clip((raw_w - w_min) / (w_max - w_min), 0.0, 1.0))
+        else:
+            c_width = 0.0
+    else:
+        c_width = 0.0
+
+    scored = _score_single_row(
+        sku=sku_series,
+        encoder=encoder,
+        pool_ids=pool_ids,
+        pool_features=pool_features,
+        pool_totals=pool_totals,
+        loo_dists=loo_dists,
+        loo_disagree=loo_disagree,
+        c_width=c_width,
+        p10_tot=p10_tot,
+        p50_tot=p50_tot,
+        p90_tot=p90_tot,
+        is_partial=is_partial,
+        k=k,
+    )
+    raw_score = float(scored["unsure_score"])
+
+    if len(ref_scores) > 1:
+        sorted_ref = np.sort(ref_scores)
+        pct_score = float(np.interp(raw_score, sorted_ref, np.linspace(0.0, 100.0, len(sorted_ref))))
+    elif len(ref_scores) == 1:
+        pct_score = 100.0 if raw_score >= float(ref_scores[0]) else 0.0
+    else:
+        pct_score = raw_score
+    pct_score = float(np.clip(pct_score, 0.0, 100.0))
+
+    rank = int(np.clip(1 + int(np.sum(ref_scores > raw_score)), 1, max(len(ref_scores), 1)))
+    level = _confidence_level_from_percentile(pct_score)
+    r1, r2 = _two_reasons(pd.Series(scored), is_partial=is_partial)
+
     return {
-        "score": 34.9,
-        "level": "Medium",
-        "reasons": [
-            "Its closest past product is further away than 45% of past launches",
-            "The 5 similar products sold within a moderate 8-week range",
-        ],
-        "rank": 75,
+        "score": float(pct_score),
+        "level": str(level),
+        "reasons": [str(r1), str(r2)],
+        "rank": int(rank),
     }
 
 
