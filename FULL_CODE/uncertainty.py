@@ -441,11 +441,11 @@ def write_least_confident_outputs(
     return csv_path, md_path
 
 
-def score_one(product_row, prediction, bundle) -> dict:
+def score_one(product_row, prediction=None, bundle=None) -> dict:
     """Return a fixture uncertainty summary (score 0-100, level, 2 reasons, rank out of 150)."""
     _ = (product_row, prediction, bundle)
     return {
-        "unsure_score": 34.9,
+        "score": 34.9,
         "level": "Medium",
         "reasons": [
             "Its closest past product is further away than 45% of past launches",

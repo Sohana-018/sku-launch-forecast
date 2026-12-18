@@ -337,38 +337,38 @@ def analogue_blends(
     return blends
 
 
-def neighbours_for(product_row, bundle) -> list[dict]:
-    """Return five fixture analogue rows (sku_id, sku_name, distance, eight_week_units) for one product."""
+def neighbours_for(product_row, bundle=None) -> list[dict]:
+    """Return five fixture analogue rows (sku_id, sku_name, distance, units_8wk) for one product."""
     _ = (product_row, bundle)
     return [
         {
             "sku_id": "HIST-0001",
             "sku_name": "Kavyora Cotton Kurta - Navy Blue",
             "distance": 0.42,
-            "eight_week_units": 1480.0,
+            "units_8wk": 1480.0,
         },
         {
             "sku_id": "HIST-0002",
             "sku_name": "Maison Varenya Straight Kurta - Black",
             "distance": 0.68,
-            "eight_week_units": 1320.0,
+            "units_8wk": 1320.0,
         },
         {
             "sku_id": "HIST-0003",
             "sku_name": "Saffron Essentials Cotton Blend Kurta - Wine",
             "distance": 0.85,
-            "eight_week_units": 1610.0,
+            "units_8wk": 1610.0,
         },
         {
             "sku_id": "HIST-0004",
             "sku_name": "Rangvali Embroidered Kurta - Mustard Yellow",
             "distance": 1.04,
-            "eight_week_units": 1190.0,
+            "units_8wk": 1190.0,
         },
         {
             "sku_id": "HIST-0005",
             "sku_name": "Trailvik Casual Kurta - Off White",
             "distance": 1.19,
-            "eight_week_units": 1410.0,
+            "units_8wk": 1410.0,
         },
     ]
