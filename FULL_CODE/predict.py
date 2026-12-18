@@ -1194,30 +1194,22 @@ PRODUCT_REQUIRED_KEYS = (
     "brand_tier", "launch_date", "marketing_spend_flag",
 )
 NEIGHBOUR_KEYS = ("sku_id", "sku_name", "distance", "units_8wk")
-_BUNDLE_CACHE: dict[str, dict] = {}
+LAUNCH_DATE_REQUIRED = "launch_date is required to forecast: pick a launch Monday"
+CALENDAR_NOT_LOADED = "Holiday calendar not loaded; holiday effects not shown"
+_BUNDLE_CACHE: dict[str, dict] = {}  # empty until the first predict_one() call
 
 
 def _frozen_bundle() -> dict:
-    """Load the frozen artifacts/model_bundle.joblib once (read only)."""
+    """Load the frozen artifacts/model_bundle.joblib on first use and cache it (read only).
+    Importing predict.py never loads it."""
     if "bundle" not in _BUNDLE_CACHE:
         _BUNDLE_CACHE["bundle"] = load_model_bundle(DEFAULT_MODEL_PATH)
     return _BUNDLE_CACHE["bundle"]
 
 
-def _fallback_data_dir() -> Path:
-    """Folder holding holiday_calendar.csv: R4_DATA, then data/, then pack/data/ (as run.py)."""
-    candidates = [Path(os.environ["R4_DATA"])] if os.environ.get("R4_DATA") else []
-    candidates += [ROOT / "data", ROOT / "pack" / "data"]
-    for candidate in candidates:
-        if (candidate / "holiday_calendar.csv").is_file():
-            return candidate
-    raise FileNotFoundError(
-        "holiday_calendar.csv not found. Searched: " + ", ".join(str(c) for c in candidates)
-    )
-
-
 def _fallback_validate(product: dict) -> tuple[dict, list[str]]:
-    """Stand-in for catalog.validate_product while catalog.py is missing."""
+    """Stand-in for catalog.validate_product, used only if catalog.py can't be imported."""
+    data_mod.resolve_data_dir()  # same FileNotFoundError as catalog when there is no data folder
     missing = [
         key for key in PRODUCT_REQUIRED_KEYS
         if key not in product or product[key] is None or str(product[key]).strip() == ""
@@ -1232,8 +1224,8 @@ def _fallback_validate(product: dict) -> tuple[dict, list[str]]:
 
 
 def _fallback_week_flags(week_start) -> dict:
-    """Stand-in for holiday_effects.week_flags while holiday_effects.py is missing."""
-    cal = pd.read_csv(_fallback_data_dir() / "holiday_calendar.csv")
+    """Stand-in for holiday_effects.week_flags, used only if holiday_effects.py can't be imported."""
+    cal = pd.read_csv(data_mod.resolve_data_dir() / "holiday_calendar.csv")
     row = cal[pd.to_datetime(cal["week_start"]) == pd.Timestamp(week_start)]
     flag_cols = [c for c in cal.columns if c.endswith("_flag") or c == "has_national_holiday"]
     if row.empty:
@@ -1242,6 +1234,14 @@ def _fallback_week_flags(week_start) -> dict:
     names = row.get("holidays_in_week")
     holidays = [] if pd.isna(names) else [n.strip() for n in str(names).split(";") if n.strip()]
     return {"flags": {c: int(row[c]) for c in flag_cols}, "holidays": holidays}
+
+
+def _window_has_festive_week(starts) -> bool:
+    """True if any of the launch weeks is a Diwali or festive-sale week in holiday_calendar.csv."""
+    cal = pd.read_csv(data_mod.resolve_data_dir() / "holiday_calendar.csv")
+    in_window = cal[pd.to_datetime(cal["week_start"]).isin(pd.to_datetime(list(starts)))]
+    flags = [c for c in ("diwali_week_flag", "festive_sale_flag") if c in in_window.columns]
+    return bool(flags) and bool((in_window[flags].fillna(0).astype(int) == 1).any(axis=None))
 
 
 def _contract_neighbours(rows: list[dict]) -> list[dict]:
@@ -1286,22 +1286,21 @@ def predict_one(product: dict, use_holidays: bool | None = None) -> dict:
 
     clean, warnings = validate_product(product)
     clean, warnings = dict(clean), list(warnings)
-    # TODO(A): catalog.validate_product() currently drops launch_date and sku_name, which
-    # CONTRACTS.md 9.1 keeps in the cleaned record; restore them from the input until it does.
-    for key in ("launch_date", "sku_name"):
-        if key not in clean and key in product:
-            clean[key] = product[key]
+    if not str(clean.get("launch_date") or "").strip():
+        raise ValueError(LAUNCH_DATE_REQUIRED)
 
     starts = pd.date_range(clean["launch_date"], periods=8, freq="7D").strftime("%Y-%m-%d")
     p50s = [1500.0, 1350.0, 1200.0, 1050.0, 950.0, 850.0, 800.0, 602.0]
     weeks = []
     for i, (start, p50) in enumerate(zip(starts, p50s), start=1):
-        hol = list(week_flags(start).get("holidays", []))
+        hol = list(week_flags(start)["holidays"])
         weeks.append({
             "week": i, "week_start": start,
             "p10": round(p50 * 0.72, 1), "p50": p50, "p90": round(p50 * 1.32, 1),
             "holidays": hol, "holiday_units": round(p50 * 0.25, 1) if hol else 0.0,
         })
+    if not any(w["holidays"] for w in weeks) and _window_has_festive_week(starts):
+        warnings.append(CALENDAR_NOT_LOADED)
     total = {q: round(sum(w[q] for w in weeks), 1) for q in ("p10", "p50", "p90")}
     bundle = _frozen_bundle()
     # Phase 0 placeholder for the CONTRACTS.md 9.5 prediction dict; Step 2 fills it from

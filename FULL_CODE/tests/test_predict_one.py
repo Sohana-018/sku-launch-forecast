@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
+import subprocess
 import sys
 
 import pytest
 
+import data as data_mod
 import predict
+import run as run_mod
+
+CODE_ROOT = Path(__file__).resolve().parents[1]
 
 PRODUCT = {
     "sku_id": "SKU-0LNJNANY",
@@ -64,6 +70,11 @@ def _assert_contract_shape(result: dict) -> None:
     assert result["holiday_source"] == "average lift"
 
 
+@pytest.fixture(autouse=True)
+def _no_r4_data(monkeypatch):
+    monkeypatch.delenv("R4_DATA", raising=False)
+
+
 def test_predict_one_returns_contract_shape():
     _assert_contract_shape(predict.predict_one(PRODUCT))
 
@@ -74,6 +85,8 @@ def test_predict_one_holiday_model_not_available_yet():
 
 
 def test_predict_one_falls_back_without_catalog_and_holiday_effects(tmp_path, monkeypatch):
+    for name in data_mod.REQUIRED_DATA_FILES:  # a complete folder for data.resolve_data_dir()
+        (tmp_path / name).write_text("x\n", encoding="utf-8")
     calendar = tmp_path / "holiday_calendar.csv"
     calendar.write_text(
         "week_start,holidays_in_week,has_national_holiday,diwali_week_flag\n"
@@ -92,3 +105,36 @@ def test_predict_one_falls_back_without_catalog_and_holiday_effects(tmp_path, mo
     incomplete = {k: v for k, v in PRODUCT.items() if k != "brand_tier"}
     with pytest.raises(ValueError, match="brand_tier"):
         predict.predict_one(incomplete)
+
+
+def test_predict_one_shows_festive_holidays():
+    result = predict.predict_one({**PRODUCT, "launch_date": "2026-10-05", "launch_month": 10})
+    _assert_contract_shape(result)
+    holiday_weeks = {w["week_start"]: w["holidays"] for w in result["weeks"] if w["holidays"]}
+    assert holiday_weeks  # Dussehra 2026-10-19 and Diwali 2026-11-02 fall in this window
+    assert predict.CALENDAR_NOT_LOADED not in result["warnings"]
+
+
+def test_predict_one_warns_when_holidays_missing_in_festive_window(monkeypatch):
+    import holiday_effects
+
+    monkeypatch.setattr(holiday_effects, "week_flags", lambda _week: {"flags": {}, "holidays": []})
+    result = predict.predict_one({**PRODUCT, "launch_date": "2026-10-05", "launch_month": 10})
+    assert predict.CALENDAR_NOT_LOADED in result["warnings"]
+
+
+def test_predict_one_needs_launch_date():
+    no_date = {k: v for k, v in PRODUCT.items() if k != "launch_date"}  # launch_month is kept
+    with pytest.raises(ValueError, match="launch_date is required to forecast: pick a launch Monday"):
+        predict.predict_one(no_date)
+
+
+def test_importing_predict_does_not_load_bundle():
+    code = "import predict; assert predict._BUNDLE_CACHE == {}, predict._BUNDLE_CACHE; print('empty')"
+    out = subprocess.run([sys.executable, "-c", code], cwd=CODE_ROOT, capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == "empty"
+
+
+def test_run_and_data_resolve_the_same_folder():
+    assert run_mod.resolve_data_dir() == data_mod.resolve_data_dir()

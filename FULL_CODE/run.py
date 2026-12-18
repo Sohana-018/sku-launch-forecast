@@ -35,12 +35,7 @@ import uncertainty as uncertainty_mod
 import validate_submission as validate_sub_mod
 
 ROOT = Path(__file__).resolve().parents[1]
-REQUIRED_DATA_FILES = (
-    "sku_attributes_history.csv",
-    "weekly_sales_history.csv",
-    "holiday_calendar.csv",
-    "new_skus.csv",
-)
+REQUIRED_DATA_FILES = data_mod.REQUIRED_DATA_FILES  # kept for callers and tests
 DEFAULT_EVALUATE_SCRIPT = validate_sub_mod.EVALUATE_SCRIPT
 
 
@@ -66,34 +61,11 @@ def _validate_final_mode(mode: str) -> None:
 
 
 def resolve_data_dir(data_dir: str | Path | None = None) -> Path:
-    """Locate the competition data directory across --data-dir, R4_DATA, data/, and pack/data/."""
-    if data_dir is not None:
-        explicit = Path(data_dir)
-        if not explicit.is_dir():
-            raise FileNotFoundError(f"Specified data directory does not exist: {explicit}")
-        missing = [name for name in REQUIRED_DATA_FILES if not (explicit / name).is_file()]
-        if missing:
-            raise FileNotFoundError(
-                f"Data directory {explicit} is missing required file(s): {missing}"
-            )
-        return explicit
+    """Locate the competition data directory: data_dir, R4_DATA, data/, then pack/data/.
 
-    candidates: list[Path] = []
-    env_dir = os.environ.get("R4_DATA")
-    if env_dir:
-        candidates.append(Path(env_dir))
-    candidates.extend([ROOT / "data", ROOT / "pack" / "data"])
-
-    diagnostics: list[str] = []
-    for candidate in candidates:
-        missing = [name for name in REQUIRED_DATA_FILES if not (candidate / name).is_file()]
-        if not missing:
-            return candidate
-        diagnostics.append(f"{candidate} (missing: {missing})")
-
-    raise FileNotFoundError(
-        "Could not locate complete competition dataset. Searched: " + "; ".join(diagnostics)
-    )
+    Delegates to data.resolve_data_dir() so every module shares one lookup.
+    """
+    return data_mod.resolve_data_dir(data_dir)
 
 
 def resolve_data_paths(data_dir: str | Path | None = None) -> dict[str, Path]:
