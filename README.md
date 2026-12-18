@@ -180,8 +180,8 @@ python -m pytest -q
 
 Expected result (**168 tests collected**, about 4–5 minutes):
 
-- **With the pack present:** **167 passed, 1 failed** (`tests/test_holiday_effects.py::test_lift_table_diwali_and_festive_lifts`, where `holiday_effects.lift_table()` returns `1.3561` for Diwali and `1.2610` for festive sale vs `1.28 ± 0.05` and `1.18 ± 0.05`).
-- **Without the pack (`R4_DATA` unset and no data folder):** **143 passed, 20 skipped, 5 failed**. Most tests build small synthetic datasets in temporary folders (`test_app.py` reads the committed outputs in `FULL_CODE/`). The 20 pack-dependent tests in `test_catalog.py`, `test_contracts_v2.py`, and `test_holiday_effects.py` skip when the pack is absent, while 5 tests in `test_predict_one.py` currently require the pack and fail with `FileNotFoundError` without it.
+- **With the pack present:** **170 passed, 5 failed** (`tests/test_holiday_effects.py::test_lift_table_diwali_and_festive_lifts`, where `holiday_effects.lift_table()` returns `1.3561` for Diwali and `1.2610` for festive sale vs `1.28 ± 0.05` and `1.18 ± 0.05`).
+- **Without the pack (`R4_DATA` unset and no data folder):** **144 passed, 25 skipped, 6 failed**. Most tests build small synthetic datasets in temporary folders (`test_app.py` reads the committed outputs in `FULL_CODE/`). The 20 pack-dependent tests in `test_catalog.py`, `test_contracts_v2.py`, and `test_holiday_effects.py` skip when the pack is absent, while 5 tests in `test_predict_one.py` currently require the pack and fail with `FileNotFoundError` without it.
 
 The test configuration is pytest's default; there is no `pytest.ini` or `conftest.py`.
 
