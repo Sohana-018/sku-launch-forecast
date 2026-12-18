@@ -109,7 +109,6 @@ def driver_units(bundle, feature_rows):
 # ---------------------------------------------------------------------------
 # explain_text(): plain sentences for one predict_one() result (CONTRACTS.md 9.2 / 9.3)
 # ---------------------------------------------------------------------------
-HOLIDAY_PLACEHOLDER_SHARE = 0.25  # predict_one()'s holiday_units placeholder until Phase 2
 _FALLBACK_REASONS = (
     "This forecast is based on how similar past products sold in their first 8 weeks.",
     "Its price, brand and launch timing also shape the forecast.",
@@ -278,11 +277,18 @@ def explain_text(result):
         buy_text = (f"Buy about {format_units(qty)} units. This balances the risk of running out "
                     "against the cost of leftover stock.")
 
+    # The holiday week to describe: the named week with the largest holiday_units (ties go to the
+    # earliest week); when no week has holiday_units > 0, the first week with holiday names.
     holiday = ""
+    named = []
     for week in _get(result, "weeks", []) or []:
         names = [_clean(n) for n in (_get(week, "holidays", []) or []) if _clean(n)]
-        if not names:
-            continue
+        if names:
+            units = _num(_get(week, "holiday_units"))
+            named.append((units if units is not None and units > 0 else 0.0, week, names))
+    if named:
+        best = max(named, key=lambda item: item[0])  # max() keeps the first, i.e. earliest, on ties
+        _, week, names = best if best[0] > 0 else named[0]
         number = _get(week, "week", "")
         wk_p50, extra = _num(_get(week, "p50")), _num(_get(week, "holiday_units"))
         name = " and ".join(names)
@@ -292,11 +298,8 @@ def explain_text(result):
             holiday = f"{week_label}: about {pct}% more sales expected."
         else:
             holiday = f"{week_label}."
-        # The flat 25%-of-P50 placeholder is not a lift from past holidays, so it gets no label.
-        is_placeholder = wk_p50 is not None and extra is not None and abs(extra - HOLIDAY_PLACEHOLDER_SHARE * wk_p50) <= 0.5
-        if _get(result, "holiday_source") == "average lift" and not is_placeholder:
+        if _get(result, "holiday_source") == "average lift" and extra is not None and extra > 0:
             holiday = holiday[:-1] + " (based on past average holiday lift)."
-        break
 
     return {
         "headline": _clean(headline),

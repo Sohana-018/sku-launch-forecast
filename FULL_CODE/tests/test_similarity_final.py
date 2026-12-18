@@ -15,6 +15,18 @@ import similarity  # noqa: E402
 from tests.pack_guard import resolve_pack_or_skip  # noqa: E402
 
 
+def test_load_sku_names_map_returns_names_so_far_when_history_lacks_columns(tmp_path, monkeypatch):
+    import data as data_mod
+
+    (tmp_path / "sku_attributes_history.csv").write_text("x\n1\n2\n", encoding="utf-8")
+    monkeypatch.setattr(data_mod, "resolve_data_dir", lambda *a, **k: tmp_path)
+    monkeypatch.setattr(similarity, "_SKU_NAMES_CACHE", {})
+    assert similarity._load_sku_names_map() == {}
+    assert similarity._load_sku_names_map(pd.DataFrame({"x": [1]})) == {}
+    (tmp_path / "sku_attributes_history.csv").unlink()
+    assert similarity._load_sku_names_map() == {}
+
+
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
