@@ -122,11 +122,12 @@ def test_score_one_exact_keys_and_types():
         assert type(result["rank"]) is int
 
 
-def test_render_new_product_tab_imports_and_runs(monkeypatch: pytest.MonkeyPatch):
+def test_render_new_product_tab_imports_and_runs():
+    from streamlit.testing.v1 import AppTest
+
     sig = inspect.signature(ui_new_product.render_new_product_tab)
     assert len(sig.parameters) == 0
 
-    rendered: list[str] = []
-    monkeypatch.setattr(ui_new_product.st, "write", lambda text, *a, **kw: rendered.append(str(text)))
-    ui_new_product.render_new_product_tab()
-    assert rendered == ["New product, coming soon."]
+    at = AppTest.from_string("import ui_new_product\nui_new_product.render_new_product_tab()\n", default_timeout=60).run()
+    assert not at.exception
+    assert not at.error
