@@ -196,6 +196,26 @@ def _render_result(result: Mapping[str, object]) -> None:
         st.dataframe(nbr_df, width="stretch", hide_index=True)
 
 
+def _format_forecast_error(exc: Exception) -> str:
+    """Format forecast submission errors into a plain banner without leaking file paths."""
+    if isinstance(exc, FileNotFoundError):
+        detail = f"{exc} {getattr(exc, 'filename', '') or ''}".lower()
+        data_markers = ("dataset", "sku_attributes", "weekly_sales", "holiday_calendar", "new_skus")
+        if any(marker in detail for marker in data_markers):
+            return (
+                "Could not generate forecast: the competition dataset could not be found "
+                "on this machine."
+            )
+        return (
+            "Could not generate forecast: the forecasting model has not been fitted on this "
+            "machine. Run `python run.py --mode final` first to fit and save the model."
+        )
+    if isinstance(exc, KeyError):
+        missing = exc.args[0] if exc.args else str(exc)
+        return f"Could not generate forecast: missing expected field '{missing}'."
+    return f"Could not generate forecast: {exc}"
+
+
 def render_new_product_tab() -> None:
     """Render the interactive New Product forecasting form and minimal forecast view."""
     st.subheader("Forecast a New Product")
@@ -321,7 +341,7 @@ def render_new_product_tab() -> None:
                 }
             )
             result = predict.predict_one(product)
-        except ValueError as exc:
-            st.error(f"Could not generate forecast: {exc}")
+        except (ValueError, FileNotFoundError, KeyError) as exc:
+            st.error(_format_forecast_error(exc))
             return
         _render_result(result)

@@ -163,3 +163,25 @@ def test_new_product_tab_renders_and_handles_submit_and_value_error(monkeypatch:
     at.button(key="new_prod_submit").click().run()
     assert not at.exception
     assert any("Missing launch Monday" in e.value for e in at.error)
+
+    # FileNotFoundError for missing model bundle names fit step without leaking a file path
+    monkeypatch.setattr(
+        predict,
+        "predict_one",
+        lambda prod: (_ for _ in ()).throw(
+            FileNotFoundError(r"Required model artifact not found: C:\secret\artifacts\model_bundle.joblib.")
+        ),
+    )
+    at.button(key="new_prod_submit").click().run()
+    assert not at.exception
+    assert len(at.error) == 1
+    err_msg = at.error[0].value
+    assert "not been fitted on this machine" in err_msg
+    assert "run.py --mode final" in err_msg
+    assert "C:" not in err_msg and "model_bundle.joblib" not in err_msg
+
+    # KeyError from predict_one renders as a plain error banner instead of traceback
+    monkeypatch.setattr(predict, "predict_one", lambda prod: (_ for _ in ()).throw(KeyError("price_band")))
+    at.button(key="new_prod_submit").click().run()
+    assert not at.exception
+    assert any("price_band" in e.value for e in at.error)
