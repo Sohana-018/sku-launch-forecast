@@ -79,6 +79,7 @@ def _no_r4_data(monkeypatch):
 
 
 def test_predict_one_returns_contract_shape():
+    resolve_pack_or_skip()
     _assert_contract_shape(predict.predict_one(PRODUCT))
 
 
@@ -90,6 +91,10 @@ def test_predict_one_holiday_model_not_available_yet():
 def test_predict_one_falls_back_without_catalog_and_holiday_effects(tmp_path, monkeypatch):
     for name in data_mod.REQUIRED_DATA_FILES:  # a complete folder for data.resolve_data_dir()
         (tmp_path / name).write_text("x\n", encoding="utf-8")
+    (tmp_path / "sku_attributes_history.csv").write_text("sku_id,sku_name\n", encoding="utf-8")
+    pd.DataFrame([{k: PRODUCT[k] for k in ("sku_id", *data_mod.ATTR_COLS[1:])}]).to_csv(
+        tmp_path / "new_skus.csv", index=False
+    )
     calendar = tmp_path / "holiday_calendar.csv"
     calendar.write_text(
         "week_start,holidays_in_week,has_national_holiday,diwali_week_flag\n"
@@ -111,6 +116,7 @@ def test_predict_one_falls_back_without_catalog_and_holiday_effects(tmp_path, mo
 
 
 def test_predict_one_shows_festive_holidays():
+    resolve_pack_or_skip()
     result = predict.predict_one({**PRODUCT, "launch_date": "2026-10-05", "launch_month": 10})
     _assert_contract_shape(result)
     holiday_weeks = {w["week_start"]: w["holidays"] for w in result["weeks"] if w["holidays"]}
@@ -119,6 +125,7 @@ def test_predict_one_shows_festive_holidays():
 
 
 def test_predict_one_warns_when_holidays_missing_in_festive_window(monkeypatch):
+    resolve_pack_or_skip()
     import holiday_effects
 
     monkeypatch.setattr(holiday_effects, "week_flags", lambda _week: {"flags": {}, "holidays": []})
@@ -127,6 +134,7 @@ def test_predict_one_warns_when_holidays_missing_in_festive_window(monkeypatch):
 
 
 def test_predict_one_needs_launch_date():
+    resolve_pack_or_skip()
     no_date = {k: v for k, v in PRODUCT.items() if k != "launch_date"}  # launch_month is kept
     with pytest.raises(ValueError, match="launch_date is required to forecast: pick a launch Monday"):
         predict.predict_one(no_date)
@@ -140,6 +148,7 @@ def test_importing_predict_does_not_load_bundle():
 
 
 def test_run_and_data_resolve_the_same_folder():
+    resolve_pack_or_skip()
     assert run_mod.resolve_data_dir() == data_mod.resolve_data_dir()
 
 
@@ -171,6 +180,7 @@ def gate1_differences() -> dict[str, float]:
 
 
 def test_gate1_predict_one_matches_batch_for_all_150_skus():
+    resolve_pack_or_skip()
     worst = gate1_differences()
     assert worst["n_skus"] == 150 and worst["n_weeks"] == 150 * 8
     for key in ("p10", "p50", "p90", "buy"):
