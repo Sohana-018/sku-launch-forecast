@@ -345,7 +345,6 @@ COMPONENT_NAMES = {
     "range_width": "Forecast range is wide",
     "unseen": "Colour or material never sold before",
 }
-HOLIDAY_PLACEHOLDER_SHARE = 0.25  # same placeholder as predict.predict_one() until Phase 2
 
 
 def _plain_values(df: pd.DataFrame) -> pd.DataFrame:
@@ -390,16 +389,22 @@ def _product_label(sku: str, names: dict[str, str]) -> str:
     return f"{name}  ({sku})" if name else sku
 
 
-def _week_holidays(week_start: str) -> list[str]:
-    """Holiday names for one week from holiday_effects.week_flags(); [] if unavailable."""
+def _week_holiday_effect(week_start: str, p50: float, sub_category: object) -> tuple[list[str], float]:
+    """(holidays, holiday_units) for one week, exactly as predict.predict_one() makes them:
+    holiday_effects.week_flags() for the week's flags and calendar names, then
+    predict._holiday_effect() for the average-lift units and flag labels, merged by
+    predict._week_holiday_names(). ([], 0.0) when that can't be done (no launch date, missing
+    module, pack or calendar)."""
     if not week_start:
-        return []
+        return [], 0.0
     try:
         import holiday_effects
 
-        return [str(h) for h in holiday_effects.week_flags(week_start)["holidays"]]
-    except Exception:  # missing module, calendar or data folder: just no holiday
-        return []
+        flags = holiday_effects.week_flags(week_start)
+        units, labels = predict_mod._holiday_effect(p50, flags.get("flags", {}), str(sub_category or ""))
+        return predict_mod._week_holiday_names(flags["holidays"], labels), float(units)
+    except Exception:  # missing module, pack, calendar or data folder: no holiday shown
+        return [], 0.0
 
 
 def _sku_confidence(sku: str, row: pd.Series, summary_df: pd.DataFrame, ctx: dict[str, object]) -> dict:
@@ -450,17 +455,28 @@ def _sku_result(sku: str, summary_df: pd.DataFrame, ctx: dict[str, object], laun
     sku_weeks = preds_df[preds_df["sku_id"] == sku].sort_values("week_number")
 
     launch = launch_dates.get(sku)
+    product: dict[str, object] = {"sku_id": sku}
+    new_skus_df: pd.DataFrame | None = ctx["new_skus_df"]  # type: ignore[assignment]
+    unc_detail: pd.DataFrame | None = ctx["uncertainty_detail_df"]  # type: ignore[assignment]
+    if new_skus_df is not None and sku in set(new_skus_df["sku_id"]):
+        product.update(new_skus_df[new_skus_df["sku_id"] == sku].iloc[0].to_dict())
+    elif unc_detail is not None and sku in set(unc_detail["sku_id"]):
+        u_row = unc_detail[unc_detail["sku_id"] == sku].iloc[0]
+        product.update({c: u_row[c] for c in ("sku_name", "category", "sub_category", "price_band", "colour", "material")})
+    if launch:
+        product["launch_date"] = launch
+
     weeks = []
     for wk in sku_weeks.itertuples(index=False):
         n = int(wk.week_number)
         start = str((pd.Timestamp(launch) + pd.Timedelta(weeks=n - 1)).date()) if launch else ""
-        hol = _week_holidays(start)
         p50 = float(wk.p50)
+        hol, units = _week_holiday_effect(start, p50, product.get("sub_category"))
         weeks.append({
             "week": n, "week_start": start,
             "p10": float(wk.p10), "p50": p50, "p90": float(wk.p90),
             "holidays": hol,
-            "holiday_units": round(p50 * HOLIDAY_PLACEHOLDER_SHARE, 1) if hol else 0.0,
+            "holiday_units": units,
         })
 
     drivers: list[dict] = []
@@ -475,17 +491,6 @@ def _sku_result(sku: str, summary_df: pd.DataFrame, ctx: dict[str, object], laun
                     "label": explain.plain_label(name),
                     "units": float(erow[f"driver_{idx}_units"]),
                 })
-
-    product: dict[str, object] = {"sku_id": sku}
-    new_skus_df: pd.DataFrame | None = ctx["new_skus_df"]  # type: ignore[assignment]
-    unc_detail: pd.DataFrame | None = ctx["uncertainty_detail_df"]  # type: ignore[assignment]
-    if new_skus_df is not None and sku in set(new_skus_df["sku_id"]):
-        product.update(new_skus_df[new_skus_df["sku_id"] == sku].iloc[0].to_dict())
-    elif unc_detail is not None and sku in set(unc_detail["sku_id"]):
-        u_row = unc_detail[unc_detail["sku_id"] == sku].iloc[0]
-        product.update({c: u_row[c] for c in ("sku_name", "category", "sub_category", "price_band", "colour", "material")})
-    if launch:
-        product["launch_date"] = launch
 
     return {
         "product": product,
