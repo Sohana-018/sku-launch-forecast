@@ -30,3 +30,18 @@ def drivers(p50_model, X_new, columns, top_n: int = TOP_N_DRIVERS) -> pd.Series:
 def plain_names(series: pd.Series) -> pd.Series:
     """Rename driver Series index labels to plain-English display names."""
     return series.rename(index=PLAIN_NAMES)
+def driver_units(bundle, feature_rows):
+    """Return SHAP driver units for the supplied feature rows."""
+    return []
+
+
+def explain_text(result):
+    """Return plain-language forecast statements."""
+    return {
+        "headline": "Forecast explanation coming soon.",
+        "range": "",
+        "reasons": [],
+        "confidence": "",
+        "buy": "",
+        "holiday": "",
+    }
