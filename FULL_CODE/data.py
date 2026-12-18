@@ -9,8 +9,59 @@ import pandas as pd
 
 from config import DAYS_PER_WEEK, HORIZON, MIN_LAUNCH_DATE, MODE, TRAIN_CUTOFF
 
-REPO_DATA_DIR = Path(__file__).resolve().parents[1] / "data"
-DATA_DIR = Path(os.environ.get("R4_DATA", REPO_DATA_DIR))
+ROOT = Path(__file__).resolve().parents[1]
+REPO_DATA_DIR = ROOT / "data"
+REQUIRED_DATA_FILES = (
+    "sku_attributes_history.csv",
+    "weekly_sales_history.csv",
+    "holiday_calendar.csv",
+    "new_skus.csv",
+)
+
+
+def resolve_data_dir(data_dir: str | Path | None = None) -> Path:
+    """Locate the competition data directory: explicit data_dir, then R4_DATA, then ROOT/data,
+    then ROOT/pack/data. Same order and errors as run.resolve_data_dir(). Raises
+    FileNotFoundError naming what was missing when no complete folder is found."""
+    if data_dir is not None:
+        explicit = Path(data_dir)
+        if not explicit.is_dir():
+            raise FileNotFoundError(f"Specified data directory does not exist: {explicit}")
+        missing = [name for name in REQUIRED_DATA_FILES if not (explicit / name).is_file()]
+        if missing:
+            raise FileNotFoundError(
+                f"Data directory {explicit} is missing required file(s): {missing}"
+            )
+        return explicit
+
+    candidates: list[Path] = []
+    env_dir = os.environ.get("R4_DATA")
+    if env_dir:
+        candidates.append(Path(env_dir))
+    candidates.extend([ROOT / "data", ROOT / "pack" / "data"])
+
+    diagnostics: list[str] = []
+    for candidate in candidates:
+        missing = [name for name in REQUIRED_DATA_FILES if not (candidate / name).is_file()]
+        if not missing:
+            return candidate
+        diagnostics.append(f"{candidate} (missing: {missing})")
+
+    raise FileNotFoundError(
+        "Could not locate complete competition dataset. Searched: " + "; ".join(diagnostics)
+    )
+
+
+def _default_data_dir() -> Path:
+    """DATA_DIR at import: the resolved folder, else the old R4_DATA-or-data/ default so that
+    importing data never fails on a machine without the pack."""
+    try:
+        return resolve_data_dir()
+    except FileNotFoundError:
+        return Path(os.environ.get("R4_DATA", REPO_DATA_DIR))
+
+
+DATA_DIR = _default_data_dir()
 TRAIN_OUTPUT_PATH = REPO_DATA_DIR / "train_clean.csv"
 
 ATTR_COLS = [
