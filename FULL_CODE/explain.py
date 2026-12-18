@@ -31,8 +31,37 @@ def plain_names(series: pd.Series) -> pd.Series:
     """Rename driver Series index labels to plain-English display names."""
     return series.rename(index=PLAIN_NAMES)
 def driver_units(bundle, feature_rows):
-    """Return SHAP driver units for the supplied feature rows."""
-    return []
+    """
+    Calculate SHAP driver contributions in demand units
+    for one product across its 8 forecast weeks.
+    """
+    model = bundle["models"][0.5]
+
+    explainer = shap.TreeExplainer(model)
+    shap_values = explainer.shap_values(feature_rows)
+
+    # Sum SHAP values across all 8 weeks.
+    # Multiply by 0.5 to match the existing explanation pipeline.
+    contributions = 0.5 * shap_values.sum(axis=0)
+
+    result = pd.DataFrame({
+        "feature": feature_rows.columns,
+        "label": [
+            PLAIN_NAMES.get(col, col.replace("_", " ").title())
+            for col in feature_rows.columns
+        ],
+        "units": contributions
+    })
+
+    # Sort by absolute contribution, highest first.
+    result = result.reindex(
+        result["units"].abs().sort_values(
+            ascending=False,
+            kind="mergesort"
+        ).index
+    ).reset_index(drop=True)
+
+    return result
 
 
 def explain_text(result):
