@@ -81,9 +81,8 @@ def test_predict_one_returns_contract_shape():
     _assert_contract_shape(predict.predict_one(PRODUCT))
 
 
-def test_predict_one_holiday_model_not_available_yet():
-    with pytest.raises(NotImplementedError, match="holiday model arrives in Phase 2"):
-        predict.predict_one(PRODUCT, use_holidays=True)
+def test_predict_one_use_holidays_returns_contract_shape():
+    _assert_contract_shape(predict.predict_one(PRODUCT, use_holidays=True))
 
 
 def test_predict_one_falls_back_without_catalog_and_holiday_effects(tmp_path, monkeypatch):

@@ -52,9 +52,11 @@ def _resolve_pack_dir() -> Path:
         pytest.skip("Competition pack CSVs not found by data.resolve_data_dir().")
 
 
-def test_config_use_holiday_features_is_false():
+def test_config_use_holiday_features_is_enabled():
     assert hasattr(config, "USE_HOLIDAY_FEATURES")
-    assert config.USE_HOLIDAY_FEATURES is False
+    assert config.USE_HOLIDAY_FEATURES is True
+    assert hasattr(config, "FESTIVE_LIFT_MULTIPLIER")
+    assert config.FESTIVE_LIFT_MULTIPLIER > 1.005
 
 
 def test_product_record_has_exact_ten_keys():

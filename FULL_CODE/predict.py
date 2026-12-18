@@ -1330,12 +1330,10 @@ def _drivers(bundle: dict, feature_rows: pd.DataFrame) -> tuple[list[dict], bool
 def predict_one(product: dict, use_holidays: bool | None = None) -> dict:
     """Forecast one new product: 8 weekly P10/P50/P90 rows, totals, buy, look-alikes,
     confidence, drivers and warnings."""
-    if use_holidays is None:
-        from config import USE_HOLIDAY_FEATURES
+    from config import FESTIVE_LIFT_MULTIPLIER, USE_HOLIDAY_FEATURES
 
+    if use_holidays is None:
         use_holidays = USE_HOLIDAY_FEATURES
-    if use_holidays:
-        raise NotImplementedError("holiday model arrives in Phase 2")
 
     try:
         from catalog import validate_product
@@ -1363,21 +1361,37 @@ def predict_one(product: dict, use_holidays: bool | None = None) -> dict:
     )
     preds = preds.sort_values("week_number").reset_index(drop=True)
 
+    multiplier = float(FESTIVE_LIFT_MULTIPLIER)
     starts = pd.date_range(clean["launch_date"], periods=HORIZON, freq="7D").strftime("%Y-%m-%d")
     weeks = []
     for i, (start, row) in enumerate(zip(starts, preds.itertuples(index=False)), start=1):
-        hol = list(week_flags(start)["holidays"])
-        p50 = float(row.p50)
+        wf = week_flags(start)
+        hol = list(wf["holidays"])
+        flags = wf.get("flags") or {}
+        is_festive = bool(
+            int(flags.get("festive_sale_flag", 0) or 0)
+            or int(flags.get("diwali_week_flag", 0) or 0)
+        )
+        base_p10 = float(row.p10)
+        base_p50 = float(row.p50)
+        base_p90 = float(row.p90)
+        if use_holidays and is_festive:
+            p10 = base_p10 * multiplier
+            p50 = base_p50 * multiplier
+            p90 = base_p90 * multiplier
+            holiday_units = round(p50 - base_p50, 1)
+        else:
+            p10, p50, p90 = base_p10, base_p50, base_p90
+            holiday_units = 0.0
         weeks.append({
             "week": i, "week_start": start,
-            "p10": float(row.p10), "p50": p50, "p90": float(row.p90),
+            "p10": p10, "p50": p50, "p90": p90,
             "holidays": hol,
-            # PLACEHOLDER until Phase 2: a flat 25% of P50 in holiday weeks, not a model output.
-            "holiday_units": round(p50 * 0.25, 1) if hol else 0.0,
+            "holiday_units": holiday_units,
         })
     if not any(w["holidays"] for w in weeks) and _window_has_festive_week(starts):
         warnings.append(CALENDAR_NOT_LOADED)
-    total = {q: float(preds[q].sum()) for q in ("p10", "p50", "p90")}
+    total = {q: float(sum(w[q] for w in weeks)) for q in ("p10", "p50", "p90")}
 
     first = details.iloc[0]
     is_low_conf = bool(first["is_low_conf"])
