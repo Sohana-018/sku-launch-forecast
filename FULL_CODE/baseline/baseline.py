@@ -9,24 +9,42 @@ Groups with fewer than MIN_GROUP SKUs fall back to sub_category only.
 It ignores colour, material, brand tier, launch month, marketing, holidays and trend —
 that is your job to improve on.
 
-Writes (relative to the package root):
-    submission/R4_dev_predictions.csv   forecasts for the SKUs in data/dev_truth.csv
-                                        (trained only on SKUs launched before the dev SKUs)
-    submission/R4_predictions.csv       forecasts for data/new_skus.csv (the real test)
-    submission/R4_cluster_allocation.csv  optional stretch example: buy = 8-week p50 split by
-                                        the sub-category's historical cluster mix
-Run:  python baseline/baseline.py
+Organisers' baseline from the R4 pack, adapted to this repo: it finds the data like run.py
+(R4_DATA, then data/, then pack/data/ at the repo root) and writes LF CSVs to
+FULL_CODE/artifacts/baseline/:
+    R4_dev_predictions.csv   forecasts for the SKUs in dev_truth.csv
+                             (trained only on SKUs launched before the dev SKUs)
+    R4_predictions.csv       forecasts for new_skus.csv (the real test)
+The pack's optional cluster-allocation stretch example is not included.
+Run (from FULL_CODE/):  python baseline/baseline.py
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-ROOT = Path(__file__).resolve().parents[1]
-DATA = ROOT / "data"
-OUT = ROOT / "submission" / "baseline"
+CODE_ROOT = Path(__file__).resolve().parents[1]   # FULL_CODE/
+REPO_ROOT = CODE_ROOT.parent
+INPUTS = ("sku_attributes_history.csv", "weekly_sales_history.csv", "new_skus.csv", "dev_truth.csv")
+
+
+def _data_dir() -> Path:
+    """R4_DATA first (as in run.py), then data/ and pack/data/ at the repo root."""
+    candidates = [Path(os.environ["R4_DATA"])] if os.environ.get("R4_DATA") else []
+    candidates += [REPO_ROOT / "data", REPO_ROOT / "pack" / "data"]
+    for candidate in candidates:
+        if all((candidate / name).is_file() for name in INPUTS):
+            return candidate
+    raise FileNotFoundError(
+        "Pack data not found. Searched: " + ", ".join(str(c) for c in candidates)
+        + f" (each needs {', '.join(INPUTS)})"
+    )
+
+
+OUT = CODE_ROOT / "artifacts" / "baseline"
 HORIZON = 8
 MIN_GROUP = 8
 HISTORY_START = "2023-07-03"   # SKUs launched on/after this date have their full launch curve
@@ -68,13 +86,8 @@ def fit_predict(train_attrs: pd.DataFrame, curves: pd.DataFrame, targets: pd.Dat
     return pd.DataFrame(rows)
 
 
-def cluster_mix(train_attrs: pd.DataFrame, sales: pd.DataFrame) -> pd.DataFrame:
-    s = sales.merge(train_attrs[["sku_id", "sub_category"]], on="sku_id")
-    g = s.groupby(["sub_category", "cluster_id"])["units_sold"].sum()
-    return (g / g.groupby(level=0).transform("sum")).rename("share").reset_index()
-
-
 def main() -> None:
+    DATA = _data_dir()
     attrs = pd.read_csv(DATA / "sku_attributes_history.csv")
     sales = pd.read_csv(DATA / "weekly_sales_history.csv")
     new = pd.read_csv(DATA / "new_skus.csv")
@@ -88,24 +101,15 @@ def main() -> None:
     first_dev = dev_attrs["launch_date"].min()
     train_dev = attrs[(attrs["launch_date"] < first_dev) & ~attrs["sku_id"].isin(dev_ids)]
     dev_pred = fit_predict(train_dev, curves[curves.sku_id.isin(train_dev.sku_id)], dev_attrs)
-    dev_pred.to_csv(OUT / "R4_dev_predictions.csv", index=False)
+    dev_pred.to_csv(OUT / "R4_dev_predictions.csv", index=False, lineterminator="\n")
 
     # ---- test: train on everything
     test_pred = fit_predict(attrs, curves, new)
-    test_pred.to_csv(OUT / "R4_predictions.csv", index=False)
-
-    # ---- stretch example: cluster allocation
-    mix = cluster_mix(attrs, sales)
-    tot = test_pred.groupby("sku_id", as_index=False)["p50"].sum().merge(new[["sku_id", "sub_category"]])
-    alloc = tot.merge(mix, on="sub_category")
-    alloc["buy_qty"] = np.ceil(alloc["p50"] * alloc["share"]).astype(int)
-    alloc[["sku_id", "cluster_id", "buy_qty"]].sort_values(["sku_id", "cluster_id"]).to_csv(
-        OUT / "R4_cluster_allocation.csv", index=False)
+    test_pred.to_csv(OUT / "R4_predictions.csv", index=False, lineterminator="\n")
 
     print(f"Wrote {OUT / 'R4_dev_predictions.csv'} ({len(dev_pred)} rows, "
           f"trained on {train_dev.sku_id.nunique()} SKUs launched before {first_dev})")
     print(f"Wrote {OUT / 'R4_predictions.csv'} ({len(test_pred)} rows)")
-    print(f"Wrote {OUT / 'R4_cluster_allocation.csv'} ({len(alloc)} rows, optional stretch)")
 
 
 if __name__ == "__main__":

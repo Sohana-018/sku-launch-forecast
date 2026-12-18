@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import sys
 
@@ -23,7 +24,10 @@ from similarity import (  # noqa: E402
 
 
 def _resolve_data_dir() -> Path:
-    for candidate in (ROOT / "data", ROOT / "pack" / "data"):
+    """R4_DATA first (as in run.py), then data/ and pack/data/."""
+    candidates = [Path(os.environ["R4_DATA"])] if os.environ.get("R4_DATA") else []
+    candidates += [ROOT / "data", ROOT / "pack" / "data"]
+    for candidate in candidates:
         if (candidate / "sku_attributes_history.csv").exists() and (candidate / "new_skus.csv").exists():
             return candidate
     return ROOT / "data"
