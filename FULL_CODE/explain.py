@@ -109,6 +109,7 @@ def driver_units(bundle, feature_rows):
 # ---------------------------------------------------------------------------
 # explain_text(): plain sentences for one predict_one() result (CONTRACTS.md 9.2 / 9.3)
 # ---------------------------------------------------------------------------
+HOLIDAY_PLACEHOLDER_SHARE = 0.25  # predict_one()'s holiday_units placeholder until Phase 2
 _FALLBACK_REASONS = (
     "This forecast is based on how similar past products sold in their first 8 weeks.",
     "Its price, brand and launch timing also shape the forecast.",
@@ -155,7 +156,12 @@ def _same(a: object, b: str) -> bool:
 
 
 def _driver_subject(feature: str, product: Mapping) -> tuple[str, str | None]:
-    """(subject, fixed sentence or None) describing one driver for this product."""
+    """(subject, fixed sentence or None) describing one driver for this product.
+
+    A one-hot driver (sub_category_, category_, brand_tier_, price_band_, colour_, material_)
+    is only described when the product has that value; otherwise, or when the product's
+    attribute is unknown, it returns ("", "skip") so the next driver is used instead.
+    """
     if feature == "analogue_blend":
         return "", "similar"
     if feature == "price_inr_scaled":
@@ -173,19 +179,17 @@ def _driver_subject(feature: str, product: Mapping) -> tuple[str, str | None]:
     key = {"sub-category": "sub_category", "brand tier": "brand_tier", "price band": "price_band"}.get(kind, kind)
     own = product.get(key) if isinstance(product, Mapping) else None
     shown = value.lower() if kind in ("colour", "material") else value
-    if own is None or _clean(own) == "":
-        return f"The {kind} effect for {shown}", None
-    has_it = _same(own, value)
+    if own is None or _clean(own) == "" or not _same(own, value):
+        return "", "skip"
     phrases = {
-        "sub-category": ("Being in {v}", "Not being in {v}"),
-        "category": ("Being in the {v} category", "Not being in the {v} category"),
-        "brand tier": ("Being {v}", "Not being {v}"),
-        "price band": ("Being in the {v} price band", "Not being in the {v} price band"),
-        "colour": ("Its {v} colour", "Not being {v}"),
-        "material": ("Its {v} material", "Not being {v}"),
+        "sub-category": "Being in {v}",
+        "category": "Being in the {v} category",
+        "brand tier": "Being {v}",
+        "price band": "Being in the {v} price band",
+        "colour": "Its {v} colour",
+        "material": "Its {v} material",
     }
-    yes, no = phrases[kind]
-    return (yes if has_it else no).format(v=shown), None
+    return phrases[kind].format(v=shown), None
 
 
 def _reason(driver: Mapping, product: Mapping) -> str | None:
@@ -197,12 +201,14 @@ def _reason(driver: Mapping, product: Mapping) -> str | None:
     amount = format_units(abs(units))
     adds = units > 0
     subject, fixed = _driver_subject(feature, product)
+    if fixed == "skip":
+        return None
     if fixed == "similar":
         return (f"Similar past products sold well, which adds about {amount} units." if adds
                 else f"Similar past products sold slowly, which takes away about {amount} units.")
     if fixed == "price":
-        return (f"Its price is attractive for its sub-category, which adds about {amount} units." if adds
-                else f"Its price is high for its sub-category, which takes away about {amount} units.")
+        verb = "adds" if adds else "takes away"
+        return f"Its price compared with similar products {verb} about {amount} units."
     verb = "adds" if adds else "takes away"
     return f"{subject} {verb} about {amount} units."
 
@@ -286,7 +292,9 @@ def explain_text(result):
             holiday = f"{week_label}: about {pct}% more sales expected."
         else:
             holiday = f"{week_label}."
-        if _get(result, "holiday_source") == "average lift":
+        # The flat 25%-of-P50 placeholder is not a lift from past holidays, so it gets no label.
+        is_placeholder = wk_p50 is not None and extra is not None and abs(extra - HOLIDAY_PLACEHOLDER_SHARE * wk_p50) <= 0.5
+        if _get(result, "holiday_source") == "average lift" and not is_placeholder:
             holiday = holiday[:-1] + " (based on past average holiday lift)."
         break
 

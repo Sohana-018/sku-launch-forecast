@@ -178,11 +178,11 @@ def test_explain_text_full_result():
     _assert_clean(out)
     assert out["headline"] == "Expect about 8,300 units in the first 8 weeks."
     assert out["range"] == "Sales will most likely land between 4,050 and 16,950 units (8 in 10 chance)."
+    # sub_category_t_shirts is skipped (the product is a kurta); colour_Black (0.4 units) rounds to 0
     assert out["reasons"] == [
         "Similar past products sold well, which adds about 2,050 units.",
-        "Its price is high for its sub-category, which takes away about 85 units.",
-        "Not being in t-shirts takes away about 25 units.",
-    ]  # colour_Black (0.4 units) rounds to 0 and is skipped
+        "Its price compared with similar products takes away about 85 units.",
+    ]
     assert out["confidence"].startswith("Confidence is Medium: the 5 similar products sold between 905")
     assert out["confidence"].endswith("619 to 3,055 units.")
     assert out["buy"].startswith("Buy about 10,250 units.")
@@ -201,16 +201,33 @@ def test_explain_text_low_confidence():
     assert out["confidence"] == "Confidence is Low: its closest past product is far away."
 
 
-def test_explain_text_holiday_week():
-    result = _result()
-    result["weeks"][2] = {**result["weeks"][2], "holidays": ["Diwali"], "p50": 1000.0, "holiday_units": 250.0}
+def _holiday_result(holiday_units, source="average lift"):
+    result = _result(holiday_source=source)
+    result["weeks"][2] = {**result["weeks"][2], "holidays": ["Diwali"], "p50": 1000.0, "holiday_units": holiday_units}
     result["weeks"][5] = {**result["weeks"][5], "holidays": ["Christmas"], "holiday_units": 100.0}
-    out = explain.explain_text(result)
+    return result
+
+
+def test_explain_text_holiday_week_names_the_first_holiday_week():
+    out = explain.explain_text(_holiday_result(280.0))
     _assert_clean(out)
-    assert out["holiday"] == ("Week 3 is Diwali week: about 25% more sales expected "
+    assert out["holiday"] == ("Week 3 is Diwali week: about 28% more sales expected "
                               "(based on past average holiday lift).")
-    out_model = explain.explain_text({**result, "holiday_source": "model"})
-    assert out_model["holiday"] == "Week 3 is Diwali week: about 25% more sales expected."
+
+
+@pytest.mark.parametrize("holiday_units", [250.0, 250.4, 249.6])
+def test_explain_text_holiday_placeholder_share_gets_no_lift_label(holiday_units):
+    # predict_one()'s flat 25% placeholder (within 0.5 units) is not a past-lift estimate
+    out = explain.explain_text(_holiday_result(holiday_units))
+    _assert_clean(out)
+    assert out["holiday"] == "Week 3 is Diwali week: about 25% more sales expected."
+
+
+def test_explain_text_holiday_lift_label_only_for_average_lift_source():
+    assert explain.explain_text(_holiday_result(251.0))["holiday"].endswith("(based on past average holiday lift).")
+    assert explain.explain_text(_holiday_result(280.0, source="model"))["holiday"] == (
+        "Week 3 is Diwali week: about 28% more sales expected."
+    )
 
 
 def test_explain_text_fills_reasons_when_drivers_are_missing_or_tiny():
@@ -226,3 +243,65 @@ def test_explain_text_empty_and_junk_inputs_never_raise():
         out = explain.explain_text(bad)
         _assert_clean(out)
     assert math.isfinite(explain.round_units(1e9))
+
+
+# ---------------------------------------------------------------------------
+# One-hot drivers the product does not have are skipped; price wording is neutral
+# ---------------------------------------------------------------------------
+ONE_HOT_DRIVERS = [
+    {"feature": "brand_tier_private_label", "units": -900.0},
+    {"feature": "sub_category_t_shirts", "units": 800.0},
+    {"feature": "category_footwear", "units": 700.0},
+    {"feature": "price_band_premium", "units": -600.0},
+    {"feature": "colour_Black", "units": 500.0},
+    {"feature": "material_Denim", "units": -400.0},
+]
+
+
+def _all_reason_text(out):
+    return " ".join(out["reasons"])
+
+
+def test_unowned_one_hot_drivers_are_skipped_and_the_next_driver_is_used():
+    drivers = [*ONE_HOT_DRIVERS, {"feature": "marketing_spend_flag", "units": 120.0},
+               {"feature": "launch_month_cos", "units": -60.0}, {"feature": "week_number", "units": 30.0}]
+    out = explain.explain_text(_result(drivers=drivers))  # a national-brand off-white khadi kurta
+    _assert_clean(out)
+    assert out["reasons"] == [
+        "Its marketing plan adds about 120 units.",
+        "Its launch month takes away about 60 units.",
+        "The usual week-by-week sales pattern after launch adds about 30 units.",
+    ]
+    assert "Not being" not in _all_reason_text(out)
+
+
+def test_owned_one_hot_drivers_are_described():
+    product = {"category": "apparel", "sub_category": "t_shirts", "brand_tier": "private_label",
+               "price_band": "premium", "colour": "Black", "material": "Denim"}
+    out = explain.explain_text(_result(product=product, drivers=ONE_HOT_DRIVERS))
+    _assert_clean(out)
+    assert out["reasons"] == [
+        "Being private label takes away about 900 units.",
+        "Being in t-shirts adds about 800 units.",
+        "Being in the premium price band takes away about 600 units.",
+    ]  # category_footwear is skipped: the product is apparel
+
+
+def test_one_hot_drivers_are_skipped_without_product_attributes_and_fallbacks_fill_in():
+    for product in (None, {}, {"sku_id": "NEW-0001"}, {"sub_category": "", "brand_tier": None}):
+        out = explain.explain_text(_result(product=product, drivers=ONE_HOT_DRIVERS))
+        _assert_clean(out)
+        assert out["reasons"] == list(explain._FALLBACK_REASONS)
+        assert "Not being" not in _all_reason_text(out)
+    out = explain.explain_text(_result(product={}, drivers=[*ONE_HOT_DRIVERS, {"feature": "analogue_blend", "units": -40.0}]))
+    assert out["reasons"] == [
+        "Similar past products sold slowly, which takes away about 40 units.",
+        explain._FALLBACK_REASONS[0],
+    ]
+
+
+@pytest.mark.parametrize("units, verb", [(83.8, "adds"), (-83.8, "takes away")])
+def test_price_reason_is_neutral(units, verb):
+    out = explain.explain_text(_result(drivers=[{"feature": "price_inr_scaled", "units": units}]))
+    assert out["reasons"][0] == f"Its price compared with similar products {verb} about 85 units."
+    assert "high" not in out["reasons"][0] and "attractive" not in out["reasons"][0]
