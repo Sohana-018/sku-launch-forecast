@@ -30,6 +30,11 @@ def drivers(p50_model, X_new, columns, top_n: int = TOP_N_DRIVERS) -> pd.Series:
 def plain_names(series: pd.Series) -> pd.Series:
     """Rename driver Series index labels to plain-English display names."""
     return series.rename(index=PLAIN_NAMES)
+
+
+DRIVER_UNITS_COLUMNS = ["feature", "label", "units"]
+
+
 def driver_units(bundle, feature_rows):
     """
     Calculate SHAP driver contributions in demand units
@@ -65,11 +70,15 @@ def driver_units(bundle, feature_rows):
 
 
 def explain_text(result):
-    """Return plain-language forecast statements."""
+    """Return plain-language forecast statements (CONTRACTS.md 9.2): headline, range,
+    2-3 reasons, confidence, buy and holiday (holiday may be "")."""
     return {
         "headline": "Forecast explanation coming soon.",
         "range": "",
-        "reasons": [],
+        "reasons": [
+            "Reason 1 will explain the biggest driver of this forecast.",
+            "Reason 2 will explain the next driver.",
+        ],
         "confidence": "",
         "buy": "",
         "holiday": "",

@@ -954,6 +954,25 @@ def predict_with_details(
     expected_skus: int | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Generate calibrated 8-week national predictions plus diagnostics for new SKUs."""
+    submission_df, details_df, _ = _predict_core(
+        new_skus_df, model_bundle, calibration_offset, k=k, mode=mode,
+        use_confidence_fallback=use_confidence_fallback, expected_skus=expected_skus,
+    )
+    return submission_df, details_df
+
+
+def _predict_core(
+    new_skus_df: pd.DataFrame,
+    model_bundle: dict,
+    calibration_offset: float,
+    k: int = K_NEIGHBOURS,
+    mode: str = MODE,
+    use_confidence_fallback: bool = False,
+    expected_skus: int | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """The one inference path shared by the batch run (predict_with_details) and predict_one():
+    (submission_df, details_df, X_new), where X_new is the model feature table (8 rows per SKU,
+    columns = model_bundle["feature_columns"])."""
     _validate_final_mode(mode)
     validate_model_bundle(model_bundle, mode=mode, require_metadata=False)
     if "settings" in model_bundle:
@@ -1032,7 +1051,7 @@ def predict_with_details(
         "mean_dist": np.repeat(mean_dists, HORIZON),
         "q": np.full(len(submission_df), q, dtype=float),
     })
-    return submission_df, details_df
+    return submission_df, details_df, X_new
 
 
 def predict_new_skus(
@@ -1184,27 +1203,47 @@ if __name__ == "__main__":
 
 
 # ---------------------------------------------------------------------------
-# v2 (CONTRACTS.md section 9.3). Owner: C. Phase 0 STUB: a fixed result in the
-# agreed shape, so B and D can build their pages before the real engine lands.
-# Teammate functions are used as soon as they exist; until then the private
-# _fallback_* helpers below stand in for them.
+# v2 (CONTRACTS.md section 9.3). Owner: C. predict_one() forecasts one product with
+# the frozen artifacts through the same _predict_core() the batch run uses, so its
+# weeks and buy match submission/R4_predictions.csv and buy.csv for the 150 new SKUs.
+# The private _fallback_* helpers stand in for catalog/holiday_effects only if those
+# modules can't be imported.
 # ---------------------------------------------------------------------------
 PRODUCT_REQUIRED_KEYS = (
     "category", "sub_category", "colour", "material", "price_inr", "price_band",
     "brand_tier", "launch_date", "marketing_spend_flag",
 )
-NEIGHBOUR_KEYS = ("sku_id", "sku_name", "distance", "units_8wk")
 LAUNCH_DATE_REQUIRED = "launch_date is required to forecast: pick a launch Monday"
 CALENDAR_NOT_LOADED = "Holiday calendar not loaded; holiday effects not shown"
-_BUNDLE_CACHE: dict[str, dict] = {}  # empty until the first predict_one() call
+DRIVER_COLUMNS = ("feature", "label", "units")
+# Placeholder drivers, used only while explain.driver_units() is a Phase 0 stub.
+PLACEHOLDER_DRIVERS = (
+    ("analogue_blend", "placeholder: sales of similar past products", 0.0),
+    ("sub_category", "placeholder: its sub-category", 0.0),
+    ("brand_tier", "placeholder: its brand tier", 0.0),
+    ("price_inr_scaled", "placeholder: its price", 0.0),
+    ("launch_month", "placeholder: its launch month", 0.0),
+)
+_BUNDLE_CACHE: dict[str, object] = {}  # empty until the first predict_one() call
+
+
+def _frozen_artifacts() -> dict:
+    """Load and cross-check the frozen artifacts on first use, as write_buy_explanations.py
+    does for buy.csv: model bundle, calibration q and buy ratios. Cached; read only.
+    Importing predict.py never loads them."""
+    if not _BUNDLE_CACHE:
+        bundle = load_model_bundle(DEFAULT_MODEL_PATH)
+        calibration = load_calibration_artifact(DEFAULT_CALIBRATION_PATH)
+        buy_ratios = load_buy_ratios(DEFAULT_BUY_RATIOS_PATH)
+        validate_artifact_set(bundle, calibration, buy_ratios)
+        q = load_calibration_offset(DEFAULT_CALIBRATION_PATH)
+        _BUNDLE_CACHE.update(bundle=bundle, q=q, buy_ratios=buy_ratios)
+    return _BUNDLE_CACHE
 
 
 def _frozen_bundle() -> dict:
-    """Load the frozen artifacts/model_bundle.joblib on first use and cache it (read only).
-    Importing predict.py never loads it."""
-    if "bundle" not in _BUNDLE_CACHE:
-        _BUNDLE_CACHE["bundle"] = load_model_bundle(DEFAULT_MODEL_PATH)
-    return _BUNDLE_CACHE["bundle"]
+    """The cached frozen model bundle (loaded on first use)."""
+    return _frozen_artifacts()["bundle"]
 
 
 def _fallback_validate(product: dict) -> tuple[dict, list[str]]:
@@ -1244,23 +1283,48 @@ def _window_has_festive_week(starts) -> bool:
     return bool(flags) and bool((in_window[flags].fillna(0).astype(int) == 1).any(axis=None))
 
 
-def _contract_neighbours(rows: list[dict]) -> list[dict]:
-    """Map neighbours_for() output onto the contract keys (CONTRACTS.md 9.2)."""
-    # TODO(B): remove this shim once similarity.neighbours_for() returns units_8wk itself.
-    out = []
-    for row in rows:
-        row = dict(row)
-        if "units_8wk" not in row and "eight_week_units" in row:
-            row["units_8wk"] = row.pop("eight_week_units")
-        out.append({key: row[key] for key in NEIGHBOUR_KEYS})
-    return out
+def _model_row(clean: dict) -> pd.DataFrame:
+    """One-row new-SKU table in the batch layout, cleaned exactly as data.load_new_skus() does."""
+    row = pd.DataFrame([{col: clean[col] for col in REQUIRED_NEW_SKU_ATTRS}])
+    row, _, _ = data_mod._clean_attributes(row)
+    return row
 
 
-def _contract_confidence(result: dict) -> dict:
-    """Map score_one() output onto the contract keys (CONTRACTS.md 9.2)."""
-    # TODO(B): remove this shim once uncertainty.score_one() returns score itself.
-    score = result["score"] if "score" in result else result["unsure_score"]
-    return {"score": float(score), "level": result["level"], "reasons": list(result["reasons"])}
+def _buy(p50_total: float, is_low_conf: bool, buy_ratios: dict) -> dict:
+    """Buy rule of buy.csv (write_buy_explanations.build_tables): the low-confidence ratio for
+    low-confidence SKUs, else the global ratio, times the 8-week P50 total, rounded."""
+    ref = buy_ratios["reference"]
+    ratio = float(ref["low_conf_quantile"] if is_low_conf else ref["global_quantile"])
+    return {"qty": int(np.round(ratio * p50_total)), "ratio": ratio, "low_conf": bool(is_low_conf)}
+
+
+def _drivers(bundle: dict, feature_rows: pd.DataFrame) -> tuple[list[dict], bool]:
+    """Top 5 drivers from explain.driver_units(); (drivers, is_real).
+
+    driver_units() is still a Phase 0 stub on main: it returns fixed rows whatever the product.
+    Output that is empty, not contract-shaped, or unchanged when the feature rows change cannot
+    be per-product SHAP, so PLACEHOLDER_DRIVERS (labelled "placeholder") are used instead.
+    """
+    placeholder = [dict(zip(DRIVER_COLUMNS, row)) for row in PLACEHOLDER_DRIVERS]
+    try:
+        import explain
+
+        out = explain.driver_units(bundle, feature_rows)
+    except ImportError:
+        return placeholder, False
+    if not isinstance(out, pd.DataFrame) or out.empty or list(out.columns)[:3] != list(DRIVER_COLUMNS):
+        return placeholder, False
+    try:
+        probe = explain.driver_units(bundle, feature_rows * 0.0)
+        if isinstance(probe, pd.DataFrame) and probe.equals(out):
+            return placeholder, False  # ignores its input: still the stub
+    except Exception:
+        pass  # a real implementation may reject the probe; that is not a stub signal
+    top = out.head(5)
+    return [
+        {"feature": str(r.feature), "label": str(r.label), "units": float(r.units)}
+        for r in top.itertuples(index=False)
+    ], True
 
 
 def predict_one(product: dict, use_holidays: bool | None = None) -> dict:
@@ -1289,37 +1353,48 @@ def predict_one(product: dict, use_holidays: bool | None = None) -> dict:
     if not str(clean.get("launch_date") or "").strip():
         raise ValueError(LAUNCH_DATE_REQUIRED)
 
-    starts = pd.date_range(clean["launch_date"], periods=8, freq="7D").strftime("%Y-%m-%d")
-    p50s = [1500.0, 1350.0, 1200.0, 1050.0, 950.0, 850.0, 800.0, 602.0]
+    # The frozen model through the batch inference path (one row = that SKU's batch numbers).
+    artifacts = _frozen_artifacts()
+    bundle = artifacts["bundle"]
+    settings = bundle["settings"]
+    preds, details, feature_rows = _predict_core(
+        _model_row(clean), bundle, artifacts["q"],
+        k=settings["k"], use_confidence_fallback=settings["use_confidence_fallback"],
+    )
+    preds = preds.sort_values("week_number").reset_index(drop=True)
+
+    starts = pd.date_range(clean["launch_date"], periods=HORIZON, freq="7D").strftime("%Y-%m-%d")
     weeks = []
-    for i, (start, p50) in enumerate(zip(starts, p50s), start=1):
+    for i, (start, row) in enumerate(zip(starts, preds.itertuples(index=False)), start=1):
         hol = list(week_flags(start)["holidays"])
+        p50 = float(row.p50)
         weeks.append({
             "week": i, "week_start": start,
-            "p10": round(p50 * 0.72, 1), "p50": p50, "p90": round(p50 * 1.32, 1),
-            "holidays": hol, "holiday_units": round(p50 * 0.25, 1) if hol else 0.0,
+            "p10": float(row.p10), "p50": p50, "p90": float(row.p90),
+            "holidays": hol,
+            # PLACEHOLDER until Phase 2: a flat 25% of P50 in holiday weeks, not a model output.
+            "holiday_units": round(p50 * 0.25, 1) if hol else 0.0,
         })
     if not any(w["holidays"] for w in weeks) and _window_has_festive_week(starts):
         warnings.append(CALENDAR_NOT_LOADED)
-    total = {q: round(sum(w[q] for w in weeks), 1) for q in ("p10", "p50", "p90")}
-    bundle = _frozen_bundle()
-    # Phase 0 placeholder for the CONTRACTS.md 9.5 prediction dict; Step 2 fills it from
-    # predict_with_details().
-    prediction = {"weeks": weeks, "total": total, "is_low_conf": False, "has_unseen": False, "mean_dist": None}
+    total = {q: float(preds[q].sum()) for q in ("p10", "p50", "p90")}
+
+    first = details.iloc[0]
+    is_low_conf = bool(first["is_low_conf"])
+    # CONTRACTS.md 9.5: the prediction dict score_one() receives, from predict_with_details().
+    prediction = {
+        "weeks": weeks, "total": total, "is_low_conf": is_low_conf,
+        "has_unseen": bool(first["has_unseen"]), "mean_dist": float(first["mean_dist"]),
+    }
+    drivers, _ = _drivers(bundle, feature_rows)
     return {
         "product": clean,
         "weeks": weeks,
         "total": total,
-        "buy": {"qty": int(round(total["p50"] * 1.234)), "ratio": 1.234, "low_conf": False},
-        "neighbours": _contract_neighbours(similarity.neighbours_for(clean, bundle)),
-        "confidence": _contract_confidence(uncertainty.score_one(clean, prediction, bundle)),
-        "drivers": [
-            {"feature": "analogue_blend", "label": "sales of similar past products", "units": 7102.0},
-            {"feature": "sub_category_t_shirts", "label": "being a t-shirt", "units": 205.0},
-            {"feature": "brand_tier_private_label", "label": "being private label", "units": -51.0},
-            {"feature": "price_z", "label": "its price", "units": -48.0},
-            {"feature": "launch_month", "label": "its launch month", "units": 33.0},
-        ],
+        "buy": _buy(total["p50"], is_low_conf, artifacts["buy_ratios"]),
+        "neighbours": similarity.neighbours_for(clean, bundle),
+        "confidence": uncertainty.score_one(clean, prediction, bundle),
+        "drivers": drivers,
         "warnings": warnings,
         "holiday_source": "average lift",
     }
