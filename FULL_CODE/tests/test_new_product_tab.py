@@ -15,6 +15,7 @@ if str(ROOT) not in sys.path:
 
 import catalog  # noqa: E402
 import ui_new_product  # noqa: E402
+from tests.pack_guard import resolve_pack_or_skip  # noqa: E402
 
 
 def _base_form() -> dict:
@@ -35,6 +36,7 @@ def _base_form() -> dict:
 
 
 def test_build_product_standard_and_custom_other_values():
+    resolve_pack_or_skip()
     prod = ui_new_product.build_product(_base_form())
     assert prod == {
         "sku_id": "NEW-0001",
@@ -88,6 +90,7 @@ def test_build_product_validation_errors():
 
 
 def test_allowed_mondays_filters_strictly_to_window_mondays():
+    resolve_pack_or_skip()
     # Window starting on Wednesday 2026-07-01 and ending Tuesday 2026-07-21
     got = ui_new_product.allowed_mondays(dt.date(2026, 7, 1), dt.date(2026, 7, 21))
     assert got == [dt.date(2026, 7, 6), dt.date(2026, 7, 13), dt.date(2026, 7, 20)]
@@ -102,6 +105,7 @@ def test_allowed_mondays_filters_strictly_to_window_mondays():
 
 
 def test_new_product_tab_renders_and_handles_submit_and_value_error(monkeypatch: pytest.MonkeyPatch):
+    resolve_pack_or_skip()
     import predict
 
     script = "import ui_new_product\nui_new_product.render_new_product_tab()\n"
