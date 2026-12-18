@@ -65,12 +65,25 @@ def test_launch_date_required_without_month() -> None:
     assert "launch_date" not in clean
 
 
-def test_missing_sku_id_defaults() -> None:
+def test_missing_sku_id_defaults_without_warning() -> None:
     product = _product()
     del product["sku_id"]
     clean, warnings = catalog.validate_product(product)
-    assert clean["sku_id"] == catalog.DEFAULT_SKU_ID
-    assert any("sku_id" in w for w in warnings)
+    assert clean["sku_id"] == "NEW-0001"
+    assert not any("sku_id" in w for w in warnings)  # warnings are shown in the New product form
+
+
+@pytest.mark.parametrize(
+    "call",
+    [catalog.get_options, catalog.launch_window, lambda: catalog.validate_product(_product())],
+    ids=["get_options", "launch_window", "validate_product"],
+)
+def test_missing_data_folder_raises(tmp_path, monkeypatch, call) -> None:
+    import data as data_mod
+
+    monkeypatch.setattr(data_mod, "ROOT", tmp_path / "empty_repo")
+    with pytest.raises(FileNotFoundError, match="Searched"):
+        call()
 
 
 def test_launch_window_is_two_mondays_inside_calendar() -> None:

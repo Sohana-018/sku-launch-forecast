@@ -22,25 +22,15 @@ REQUIRED_KEYS = (
 DEFAULT_SKU_ID = "NEW-0001"
 
 
-def _data_dir() -> Path | None:
-    """The pack data folder from run.resolve_data_dir(): R4_DATA, then data/, then pack/data/,
-    resolved from the repo root. None if no complete folder exists."""
-    import run as run_mod  # lazy: run.py imports the whole pipeline
-
-    try:
-        return run_mod.resolve_data_dir()
-    except FileNotFoundError:
-        return None
+def _data_dir() -> Path:
+    """The pack data folder from data.resolve_data_dir(): R4_DATA, then data/, then pack/data/,
+    resolved from the repo root. Raises FileNotFoundError if no complete folder exists."""
+    return data_mod.resolve_data_dir()
 
 
 def _load_history_df() -> pd.DataFrame:
-    """Load sku_attributes_history.csv from the data folder, returning empty DataFrame if missing."""
-    ddir = _data_dir()
-    if ddir is None:
-        return pd.DataFrame()
-    path = ddir / "sku_attributes_history.csv"
-    if not path.is_file():
-        return pd.DataFrame()
+    """Load sku_attributes_history.csv from the data folder (FileNotFoundError if there is none)."""
+    path = _data_dir() / "sku_attributes_history.csv"
     try:
         df = pd.read_csv(path)
     except Exception:
@@ -151,11 +141,8 @@ def price_band_for(sub_category: str, price: float | int) -> str:
 
 def launch_window() -> tuple[dt.date, dt.date]:
     """Return (first_monday, last_monday) as dates: every launch Monday whose 8 forecast weeks
-    are all weeks of holiday_calendar.csv. Raises FileNotFoundError if the calendar is missing."""
-    ddir = _data_dir()
-    cal_path = ddir / "holiday_calendar.csv" if ddir is not None else None
-    if cal_path is None or not cal_path.is_file():
-        raise FileNotFoundError("holiday_calendar.csv not found (looked in R4_DATA, data/, pack/data/)")
+    are all weeks of holiday_calendar.csv. Raises FileNotFoundError if no data folder is found."""
+    cal_path = _data_dir() / "holiday_calendar.csv"
     cal = pd.read_csv(cal_path)
     week_starts = pd.to_datetime(cal["week_start"], errors="coerce").dropna()
     week_starts = week_starts[week_starts.dt.day_of_week == 0].drop_duplicates().sort_values()
@@ -167,6 +154,7 @@ def launch_window() -> tuple[dt.date, dt.date]:
     allowed = [ws for ws in week_starts if all(ws + d in known for d in span)]
     if not allowed:
         raise ValueError(f"{cal_path} has no run of {HORIZON} consecutive weeks")
+    # start date: team to confirm at stand-up
     return (allowed[0].date(), allowed[-1].date())
 
 
@@ -219,9 +207,8 @@ def validate_product(product: Mapping[str, object] | object) -> tuple[dict[str, 
     has_history = not history_df.empty
 
     sku_raw = raw.get("sku_id")
+    # No warning for a missing sku_id: warnings are shown to users in the New product form.
     sku_id = DEFAULT_SKU_ID if _is_missing(sku_raw) else str(sku_raw).strip()
-    if _is_missing(sku_raw):
-        warnings.append(f"Missing sku_id; using {DEFAULT_SKU_ID}.")
 
     category = str(raw["category"]).strip().lower()
     if has_history and category not in set(history_df["category"].dropna()):
@@ -287,7 +274,7 @@ def validate_product(product: Mapping[str, object] | object) -> tuple[dict[str, 
             first, last = launch_window()
             if not (first <= launch_ts.date() <= last):
                 warnings.append(f"Launch date {launch_ts.date()} is outside the forecast window {first} to {last}.")
-        except (FileNotFoundError, ValueError):
+        except ValueError:
             pass
     else:
         month_val = int(input_month)  # validated above: launch_date may be absent only with a month

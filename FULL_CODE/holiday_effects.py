@@ -8,6 +8,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+import data as data_mod
+
 FLAG_LABELS = {
     "diwali_week_flag": "Diwali",
     "festive_sale_flag": "Festive sale",
@@ -39,14 +41,10 @@ LIFT_TABLE_COLUMNS = [
 ]
 
 
-def _data_dir() -> Path | None:
-    """The pack data folder from run.resolve_data_dir(): R4_DATA, then data/, then pack/data/,
-    resolved from the repo root. None if no complete folder exists."""
-    import run as run_mod  # lazy: run.py imports the whole pipeline
-    try:
-        return run_mod.resolve_data_dir()
-    except FileNotFoundError:
-        return None
+def _data_dir() -> Path:
+    """The pack data folder from data.resolve_data_dir(): R4_DATA, then data/, then pack/data/,
+    resolved from the repo root. Raises FileNotFoundError if no complete folder exists."""
+    return data_mod.resolve_data_dir()
 
 
 def _normalise_flag_name(flag: str) -> str | None:
@@ -60,13 +58,8 @@ def _normalise_flag_name(flag: str) -> str | None:
 
 
 def _load_calendar_df() -> pd.DataFrame:
-    """Load holiday_calendar.csv from the data folder, returning empty DataFrame if missing."""
-    ddir = _data_dir()
-    if ddir is None:
-        return pd.DataFrame()
-    path = ddir / "holiday_calendar.csv"
-    if not path.is_file():
-        return pd.DataFrame()
+    """Load holiday_calendar.csv from the data folder (FileNotFoundError if there is none)."""
+    path = _data_dir() / "holiday_calendar.csv"
     try:
         cal = pd.read_csv(path)
     except Exception:
@@ -80,12 +73,10 @@ def _load_calendar_df() -> pd.DataFrame:
 def _load_national_history_with_calendar() -> pd.DataFrame:
     """Load national weekly sales joined with sub_category and holiday_calendar flags."""
     ddir = _data_dir()
-    if ddir is None:
-        return pd.DataFrame()
     attrs_path = ddir / "sku_attributes_history.csv"
     sales_path = ddir / "weekly_sales_history.csv"
     cal_df = _load_calendar_df()
-    if not attrs_path.is_file() or not sales_path.is_file() or cal_df.empty:
+    if cal_df.empty:
         return pd.DataFrame()
 
     try:
@@ -114,14 +105,13 @@ def week_flags(week_start: str | dt.date | pd.Timestamp) -> dict[str, object]:
     """Holiday flags and names for one Monday week_start (CONTRACTS.md 9.2).
 
     Returns {"flags": {flag_column: 0 or 1}, "holidays": [plain holiday names]}. A week not in the
-    calendar (or an unreadable date, or no calendar at all) gives all flags 0 and no holidays.
+    calendar, or an unreadable date, gives all flags 0 and no holidays. Raises FileNotFoundError
+    if no data folder is found.
     """
     out: dict[str, object] = {"flags": {col: 0 for col in FLAG_COLUMNS}, "holidays": []}
+    cal_df = _load_calendar_df()  # first, so a missing data folder always raises
     ts = pd.to_datetime(week_start, errors="coerce")
-    if pd.isna(ts):
-        return out
-    cal_df = _load_calendar_df()
-    if cal_df.empty:
+    if pd.isna(ts) or cal_df.empty:
         return out
     matched = cal_df[cal_df["week_start"] == pd.Timestamp(ts).normalize()]
     if matched.empty:

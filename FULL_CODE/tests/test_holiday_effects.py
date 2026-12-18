@@ -36,5 +36,23 @@ def test_unparseable_week_is_empty() -> None:
     assert not any(out["flags"].values())
 
 
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda: holiday_effects.week_flags("2025-10-20"),
+        lambda: holiday_effects.week_flags("not a date"),
+        holiday_effects.lift_table,
+        lambda: holiday_effects.lift_by_subcategory("festive_sale_flag"),
+    ],
+    ids=["week_flags", "week_flags_bad_date", "lift_table", "lift_by_subcategory"],
+)
+def test_missing_data_folder_raises(tmp_path, monkeypatch, call) -> None:
+    import data as data_mod
+
+    monkeypatch.setattr(data_mod, "ROOT", tmp_path / "empty_repo")
+    with pytest.raises(FileNotFoundError, match="Searched"):
+        call()
+
+
 def test_accepts_date_object() -> None:
     assert holiday_effects.week_flags(dt.date(2025, 10, 20)) == holiday_effects.week_flags("2025-10-20")
