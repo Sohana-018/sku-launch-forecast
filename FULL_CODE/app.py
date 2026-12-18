@@ -94,32 +94,6 @@ def _style_table(
     return styler
 
 
-def _pretty_driver_label(name: str) -> str:
-    """Format an encoded model feature name into a concise display label."""
-    if name in explain.PLAIN_NAMES:
-        return explain.PLAIN_NAMES[name]
-    special = {
-        "price_inr_scaled": "Price (relative to sub-category)",
-        "marketing_spend_flag": "Marketing campaign flag",
-        "launch_month_sin": "Launch month seasonality (sin)",
-        "launch_month_cos": "Launch month seasonality (cos)",
-        "week_number": "Week after launch",
-    }
-    if name in special:
-        return special[name]
-    for prefix, label in (
-        ("sub_category_", "Sub-category"),
-        ("category_", "Category"),
-        ("brand_tier_", "Brand tier"),
-        ("price_band_", "Price band"),
-        ("colour_", "Colour"),
-        ("material_", "Material"),
-    ):
-        if name.startswith(prefix):
-            return f"{label}: {name[len(prefix):]}"
-    return name.replace("_", " ")
-
-
 @st.cache_resource(show_spinner=False)
 def _load_calibration_and_ratios() -> tuple[dict, dict]:
     """Load calibration JSON and buy-ratio artifact without unpickling sklearn trees."""
@@ -349,71 +323,236 @@ def _reconcile_dev_costs(
     }
 
 
+PLAIN_COLUMNS = {
+    "sku_id": st.column_config.TextColumn("SKU"),
+    "sku_name": st.column_config.TextColumn("Product", width="large"),
+    "category": st.column_config.TextColumn("Category"),
+    "sub_category": st.column_config.TextColumn("Sub-category"),
+    "price_band": st.column_config.TextColumn("Price band"),
+    "brand_tier": st.column_config.TextColumn("Brand tier"),
+    "launch_month": st.column_config.NumberColumn("Launch month", format="%d"),
+    "p10_total": st.column_config.NumberColumn("Low estimate", format="%,.0f"),
+    "p50_total": st.column_config.NumberColumn("Expected units", format="%,.0f"),
+    "p90_total": st.column_config.NumberColumn("High estimate", format="%,.0f"),
+    "buy_qty": st.column_config.NumberColumn("Recommended buy", format="%,d"),
+    "is_low_conf": st.column_config.CheckboxColumn("Needs a closer look"),
+    "unsure_score": st.column_config.NumberColumn("Uncertainty score (0-100)", format="%.1f"),
+    "reason": st.column_config.TextColumn("Why", width="large"),
+}
+COMPONENT_NAMES = {
+    "distance": "Closest past products are far from it",
+    "disagreement": "Similar past products sold very different amounts",
+    "range_width": "Forecast range is wide",
+    "unseen": "Colour or material never sold before",
+}
+HOLIDAY_PLACEHOLDER_SHARE = 0.25  # same placeholder as predict.predict_one() until Phase 2
+
+
+def _plain_values(df: pd.DataFrame) -> pd.DataFrame:
+    """Display copy with readable category values (t_shirts -> t shirts)."""
+    out = df.copy()
+    for col in ("category", "sub_category", "price_band", "brand_tier"):
+        if col in out.columns:
+            out[col] = out[col].map(lambda v: v.replace("_", " ") if isinstance(v, str) else v)
+    return out
+
+
+@st.cache_data(show_spinner=False)
+def _launch_dates(data_dir_str: str) -> dict[str, str]:
+    """launch_date per SKU from new_skus.csv in the data folder ({} when it is not there)."""
+    path = Path(data_dir_str) / "new_skus.csv"
+    if not path.is_file():
+        return {}
+    raw = pd.read_csv(path, dtype={"sku_id": str})
+    if "launch_date" not in raw.columns:
+        return {}
+    raw["sku_id"] = raw["sku_id"].astype(str).str.strip()
+    return {
+        sku: str(pd.Timestamp(day).date())
+        for sku, day in zip(raw["sku_id"], raw["launch_date"])
+        if pd.notna(day)
+    }
+
+
+def _product_names(summary_df: pd.DataFrame, ctx: dict[str, object]) -> dict[str, str]:
+    """sku_id -> product name from new_skus.csv, else outputs/uncertainty_detail.csv (top 10 only)."""
+    names: dict[str, str] = {}
+    unc_detail: pd.DataFrame | None = ctx["uncertainty_detail_df"]  # type: ignore[assignment]
+    if unc_detail is not None and "sku_name" in unc_detail.columns:
+        names.update({str(s): str(n) for s, n in zip(unc_detail["sku_id"], unc_detail["sku_name"]) if pd.notna(n)})
+    if "sku_name" in summary_df.columns:
+        names.update({str(s): str(n) for s, n in zip(summary_df["sku_id"], summary_df["sku_name"]) if pd.notna(n)})
+    return names
+
+
+def _product_label(sku: str, names: dict[str, str]) -> str:
+    name = names.get(sku)
+    return f"{name}  ({sku})" if name else sku
+
+
+def _week_holidays(week_start: str) -> list[str]:
+    """Holiday names for one week from holiday_effects.week_flags(); [] if unavailable."""
+    if not week_start:
+        return []
+    try:
+        import holiday_effects
+
+        return [str(h) for h in holiday_effects.week_flags(week_start)["holidays"]]
+    except Exception:  # missing module, calendar or data folder: just no holiday
+        return []
+
+
+def _sku_confidence(sku: str, row: pd.Series, summary_df: pd.DataFrame, ctx: dict[str, object]) -> dict:
+    """CONTRACTS 9.2 confidence dict for an existing SKU, from the committed files.
+
+    Level: from the uncertainty score's percentile among all products (thirds, as
+    uncertainty.score_one does) when every product has a score; otherwise Low for products
+    flagged for a closer look or in the 10 least-confident list, High for the rest.
+    """
+    unc_detail: pd.DataFrame | None = ctx["uncertainty_detail_df"]  # type: ignore[assignment]
+    lc_df: pd.DataFrame | None = ctx["least_conf_df"]  # type: ignore[assignment]
+    unc_scores: pd.DataFrame | None = ctx["unc_scores_df"]  # type: ignore[assignment]
+    score = float(row["unsure_score"]) if "unsure_score" in row.index and pd.notna(row["unsure_score"]) else None
+
+    reasons: list[str] = []
+    if unc_detail is not None and sku in set(unc_detail["sku_id"]):
+        u_row = unc_detail[unc_detail["sku_id"] == sku].iloc[0]
+        reasons = [str(u_row[c]) for c in ("reason_1", "reason_2") if c in u_row.index and pd.notna(u_row[c])]
+    elif unc_scores is not None and {"reason_1", "reason_2"} <= set(unc_scores.columns) and sku in set(unc_scores["sku_id"]):
+        u_row = unc_scores[unc_scores["sku_id"] == sku].iloc[0]
+        reasons = [str(u_row["reason_1"]), str(u_row["reason_2"])]
+    elif lc_df is not None and sku in set(lc_df["sku_id"]):
+        reasons = [p.strip() for p in str(lc_df[lc_df["sku_id"] == sku].iloc[0]["reason"]).split(";") if p.strip()]
+
+    is_low = bool(row["is_low_conf"])
+    in_top10 = lc_df is not None and sku in set(lc_df["sku_id"])
+    if "unsure_score" in summary_df.columns and summary_df["unsure_score"].notna().all() and score is not None:
+        pct = float((summary_df["unsure_score"] < score).mean() * 100.0)
+        level = "Low" if pct >= 200.0 / 3.0 else "Medium" if pct >= 100.0 / 3.0 else "High"
+    else:
+        level = "Low" if (is_low or in_top10) else "High"
+    if not reasons:
+        reasons = (
+            ["Its 5 most similar past products are less alike than for most launches"]
+            if is_low
+            else ["Its 5 most similar past products are a close match"]
+        )
+    return {"score": score if score is not None else float("nan"), "level": level, "reasons": reasons[:2]}
+
+
+def _sku_result(sku: str, summary_df: pd.DataFrame, ctx: dict[str, object], launch_dates: dict[str, str]) -> dict:
+    """A CONTRACTS-9.3-shaped result for an existing SKU built from the committed files:
+    submission predictions (weeks, total), buy.csv (buy), explanations.csv (drivers),
+    uncertainty_detail.csv / least_confident_10.csv (confidence) and holiday_effects (holidays).
+    Works offline: anything missing is simply left out."""
+    row = summary_df[summary_df["sku_id"] == sku].iloc[0]
+    preds_df: pd.DataFrame = ctx["preds_df"]  # type: ignore[assignment]
+    sku_weeks = preds_df[preds_df["sku_id"] == sku].sort_values("week_number")
+
+    launch = launch_dates.get(sku)
+    weeks = []
+    for wk in sku_weeks.itertuples(index=False):
+        n = int(wk.week_number)
+        start = str((pd.Timestamp(launch) + pd.Timedelta(weeks=n - 1)).date()) if launch else ""
+        hol = _week_holidays(start)
+        p50 = float(wk.p50)
+        weeks.append({
+            "week": n, "week_start": start,
+            "p10": float(wk.p10), "p50": p50, "p90": float(wk.p90),
+            "holidays": hol,
+            "holiday_units": round(p50 * HOLIDAY_PLACEHOLDER_SHARE, 1) if hol else 0.0,
+        })
+
+    drivers: list[dict] = []
+    exp_df: pd.DataFrame | None = ctx["explanations_df"]  # type: ignore[assignment]
+    if exp_df is not None and sku in set(exp_df["sku_id"]):
+        erow = exp_df[exp_df["sku_id"] == sku].iloc[0]
+        for idx in range(1, 6):
+            name = erow.get(f"driver_{idx}_name")
+            if pd.notna(name):
+                drivers.append({
+                    "feature": str(name),
+                    "label": explain.plain_label(name),
+                    "units": float(erow[f"driver_{idx}_units"]),
+                })
+
+    product: dict[str, object] = {"sku_id": sku}
+    new_skus_df: pd.DataFrame | None = ctx["new_skus_df"]  # type: ignore[assignment]
+    unc_detail: pd.DataFrame | None = ctx["uncertainty_detail_df"]  # type: ignore[assignment]
+    if new_skus_df is not None and sku in set(new_skus_df["sku_id"]):
+        product.update(new_skus_df[new_skus_df["sku_id"] == sku].iloc[0].to_dict())
+    elif unc_detail is not None and sku in set(unc_detail["sku_id"]):
+        u_row = unc_detail[unc_detail["sku_id"] == sku].iloc[0]
+        product.update({c: u_row[c] for c in ("sku_name", "category", "sub_category", "price_band", "colour", "material")})
+    if launch:
+        product["launch_date"] = launch
+
+    return {
+        "product": product,
+        "weeks": weeks,
+        "total": {q: float(sku_weeks[q].sum()) for q in ("p10", "p50", "p90")},
+        "buy": {
+            "qty": int(row["buy_qty"]),
+            "ratio": float(row["ratio_used"]),
+            "low_conf": bool(row["is_low_conf"]),
+        },
+        "neighbours": [],
+        "confidence": _sku_confidence(sku, row, summary_df, ctx),
+        "drivers": drivers,
+        "warnings": [],
+        "holiday_source": "average lift",
+    }
+
+
+def _headline_metrics(filtered: pd.DataFrame, summary_df: pd.DataFrame) -> None:
+    ui_theme.metric_row([
+        {"label": "Products forecast", "value": f"{len(filtered):,}", "delta": f"of {len(summary_df):,} in total"},
+        {"label": "Expected 8-week units", "value": f"{filtered['p50_total'].sum():,.0f}"},
+        {"label": "Recommended buy", "value": f"{int(filtered['buy_qty'].sum()):,}"},
+        {"label": "Products needing a closer look", "value": f"{int(filtered['is_low_conf'].sum()):,}"},
+    ])
+
+
 def _render_overview_tab(
     filtered_summary: pd.DataFrame,
-    least_conf_df: pd.DataFrame | None,
+    summary_df: pd.DataFrame,
+    names: dict[str, str],
+    ctx: dict[str, object],
+    p50_reconciled: bool,
 ) -> None:
-    """Render Top-10 uncertain SKUs (wired to least_confident_10.csv) and filtered portfolio view."""
-    st.subheader("Top-10 Most Uncertain SKUs")
+    """Headline numbers, the 10 least-confident products, the category chart, all products,
+    and the accuracy check at the bottom."""
+    _headline_metrics(filtered_summary, summary_df)
+
+    st.subheader("10 products that need a closer look")
+    least_conf_df: pd.DataFrame | None = ctx["least_conf_df"]  # type: ignore[assignment]
     if least_conf_df is not None and not least_conf_df.empty:
         lc_view = least_conf_df.copy()
-        lc_chart = (
-            alt.Chart(lc_view)
-            .mark_bar(cornerRadiusEnd=4)
-            .encode(
-                x=alt.X("unsure_score:Q", title="Uncertainty (0-100)", scale=alt.Scale(domain=[0, 100])),
-                y=alt.Y("sku_id:N", sort="-x", title=None),
-                color=alt.Color(
-                    "is_low_conf:N",
-                    title="Low Confidence",
-                    scale=alt.Scale(domain=[False, True], range=["#3b82f6", "#f59e0b"]),
-                ),
-                tooltip=[
-                    alt.Tooltip("sku_id:N", title="SKU"),
-                    alt.Tooltip("unsure_score:Q", title="Uncertainty", format=".1f"),
-                    alt.Tooltip("p50_total:Q", title="Expected demand", format=",.0f"),
-                    alt.Tooltip("is_low_conf:N", title="Low Conf"),
-                    alt.Tooltip("reason:N", title="Reason"),
-                ],
-            )
-            .properties(height=300)
+        lc_view.insert(1, "sku_name", lc_view["sku_id"].map(names))
+        st.dataframe(
+            _style_table(lc_view, low_conf_col="is_low_conf"),
+            width="stretch",
+            hide_index=True,
+            column_config=PLAIN_COLUMNS,
         )
-        col_chart, col_tbl = st.columns([1.05, 1.35])
-        with col_chart:
-            st.altair_chart(lc_chart, width="stretch")
-        with col_tbl:
-            st.dataframe(
-                _style_table(lc_view, low_conf_col="is_low_conf"),
-                width="stretch",
-                hide_index=True,
-                column_config={
-                    "sku_id": st.column_config.TextColumn("SKU"),
-                    "unsure_score": st.column_config.NumberColumn("Uncertainty", format="%.1f"),
-                    "p50_total": st.column_config.NumberColumn("Expected demand", format="%,d"),
-                    "is_low_conf": st.column_config.CheckboxColumn("Low Conf"),
-                    "reason": st.column_config.TextColumn("Diagnostic Reason", width="large"),
-                },
-            )
     else:
-        st.caption("FULL_CODE/least_confident_10.csv not found.")
+        st.caption("The list of least-confident products (least_confident_10.csv) was not found.")
 
-    st.divider()
-    st.subheader(f"Filtered Portfolio ({len(filtered_summary)} SKUs)")
+    st.subheader(f"By category ({len(filtered_summary)} products)")
     if filtered_summary.empty:
-        st.info("No SKUs match the active filters.")
-        return
-
-    if "category" in filtered_summary.columns and filtered_summary["category"].notna().any():
+        st.info("No products match the filters.")
+    elif "category" in filtered_summary.columns and filtered_summary["category"].notna().any():
         cat_df = (
-            filtered_summary.groupby("category", as_index=False)
-            .agg(skus=("sku_id", "count"), expected=("p50_total", "sum"), recommended=("buy_qty", "sum"))
-            .rename(columns={"expected": "Expected demand", "recommended": "Recommended buy"})
+            _plain_values(filtered_summary)
+            .groupby("category", as_index=False)
+            .agg(products=("sku_id", "count"), expected=("p50_total", "sum"), recommended=("buy_qty", "sum"))
+            .rename(columns={"expected": "Expected units", "recommended": "Recommended buy"})
         )
         cat_chart = (
             alt.Chart(
                 cat_df.melt(
-                    id_vars=["category", "skus"],
-                    value_vars=["Expected demand", "Recommended buy"],
+                    id_vars=["category", "products"],
+                    value_vars=["Expected units", "Recommended buy"],
                     var_name="series",
                     value_name="units",
                 )
@@ -421,246 +560,233 @@ def _render_overview_tab(
             .mark_bar(cornerRadiusEnd=4)
             .encode(
                 x=alt.X("category:N", title="Category"),
-                y=alt.Y("units:Q", title="Total 8-Week Units"),
+                y=alt.Y("units:Q", title="Units over 8 weeks"),
                 xOffset="series:N",
                 color=alt.Color(
                     "series:N",
-                    title="Metric",
-                    scale=alt.Scale(domain=["Expected demand", "Recommended buy"], range=["#60a5fa", "#10b981"]),
+                    title=None,
+                    scale=alt.Scale(domain=["Expected units", "Recommended buy"], range=["#60a5fa", "#10b981"]),
                 ),
-                tooltip=["category", "skus", "series", alt.Tooltip("units:Q", format=",.0f")],
+                tooltip=[
+                    alt.Tooltip("category:N", title="Category"),
+                    alt.Tooltip("products:Q", title="Products"),
+                    alt.Tooltip("series:N", title="Measure"),
+                    alt.Tooltip("units:Q", title="Units", format=",.0f"),
+                ],
             )
             .properties(height=260)
         )
         st.altair_chart(cat_chart, width="stretch")
-
-    display_cols = [
-        c
-        for c in (
-            "sku_id",
-            "sku_name",
-            "category",
-            "sub_category",
-            "price_band",
-            "p10_total",
-            "p50_total",
-            "p90_total",
-            "ratio_used",
-            "buy_qty",
-            "is_low_conf",
-            "unsure_score",
-        )
-        if c in filtered_summary.columns
-    ]
-    st.dataframe(
-        _style_table(filtered_summary[display_cols], low_conf_col="is_low_conf"),
-        width="stretch",
-        hide_index=True,
-        column_config={
-            "p10_total": st.column_config.NumberColumn("8-Wk P10", format="%,.0f"),
-            "p50_total": st.column_config.NumberColumn("Expected demand", format="%,.0f"),
-            "p90_total": st.column_config.NumberColumn("8-Wk P90", format="%,.0f"),
-            "ratio_used": st.column_config.NumberColumn("Ratio Used", format="%.4f"),
-            "buy_qty": st.column_config.NumberColumn("Recommended buy", format="%,d"),
-            "is_low_conf": st.column_config.CheckboxColumn("Low Conf"),
-            "unsure_score": st.column_config.NumberColumn("Uncertainty", format="%.1f"),
-        },
-    )
-
-
-def _render_sku_explorer_tab(
-    selected_sku: str,
-    summary_df: pd.DataFrame,
-    ctx: dict[str, object],
-) -> None:
-    """Render weekly P10-P90 fan chart, confidence details, and SHAP decomposition for one SKU."""
-    sku_meta = summary_df[summary_df["sku_id"] == selected_sku].iloc[0]
-    preds_df: pd.DataFrame = ctx["preds_df"]  # type: ignore[assignment]
-    sku_weeks = preds_df[preds_df["sku_id"] == selected_sku].sort_values("week_number").copy()
-
-    details_df: pd.DataFrame | None = ctx["details_df"]  # type: ignore[assignment]
-    if details_df is not None:
-        d_sub = details_df[details_df["sku_id"] == selected_sku][["week_number", "analogue_blend"]]
-        sku_weeks = sku_weeks.merge(d_sub, on="week_number", how="left")
-
-    title_name = str(sku_meta["sku_name"]) if "sku_name" in sku_meta.index and pd.notna(sku_meta["sku_name"]) else selected_sku
-    st.subheader(title_name)
-    is_low = bool(sku_meta["is_low_conf"])
-    pill_cls = "conf-low" if is_low else "conf-high"
-    pill_txt = "Low Confidence" if is_low else "High Confidence"
-    st.markdown(f'<span class="conf-pill {pill_cls}">{pill_txt}</span> &nbsp; `{selected_sku}`', unsafe_allow_html=True)
-
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("SKU expected demand (units)", f"{sku_meta['p50_total']:,.0f}")
-    c2.metric("Calibrated P10–P90", f"{sku_meta['p10_total']:,.0f} – {sku_meta['p90_total']:,.0f}")
-    c3.metric("SKU recommended buy (units)", f"{int(sku_meta['buy_qty']):,}", f"ratio {sku_meta['ratio_used']:.4f}")
-    if "unsure_score" in sku_meta.index and pd.notna(sku_meta["unsure_score"]):
-        c4.metric("SKU uncertainty", f"{float(sku_meta['unsure_score']):.1f} / 100")
     else:
-        c4.metric("SKU uncertainty", "Not in top-10 risk")
+        st.caption("The category breakdown appears when the product list (new_skus.csv) is available.")
 
-    col_left, col_right = st.columns([1.45, 1.0])
-    with col_left:
-        st.markdown("#### 8-Week Demand Fan Chart (P10–P90 Band)")
-        band = (
-            alt.Chart(sku_weeks)
-            .mark_area(opacity=0.22, color="#3b82f6")
-            .encode(
-                x=alt.X("week_number:O", title="Week After Launch"),
-                y=alt.Y("p10:Q", title="Units"),
-                y2="p90:Q",
-            )
-        )
-        p50_line = (
-            alt.Chart(sku_weeks)
-            .mark_line(point=True, strokeWidth=2.5, color="#2563eb")
-            .encode(
-                x="week_number:O",
-                y="p50:Q",
-                tooltip=[
-                    alt.Tooltip("week_number:O", title="Week"),
-                    alt.Tooltip("p10:Q", format=",.1f"),
-                    alt.Tooltip("p50:Q", format=",.1f"),
-                    alt.Tooltip("p90:Q", format=",.1f"),
-                ],
-            )
-        )
-        layers = [band, p50_line]
-        if "analogue_blend" in sku_weeks.columns and sku_weeks["analogue_blend"].notna().any():
-            blend_line = (
-                alt.Chart(sku_weeks)
-                .mark_line(strokeDash=[5, 4], point=False, color="#f59e0b")
-                .encode(
-                    x="week_number:O",
-                    y="analogue_blend:Q",
-                    tooltip=[alt.Tooltip("analogue_blend:Q", title="Analogue Blend", format=",.1f")],
-                )
-            )
-            layers.append(blend_line)
-        st.altair_chart(alt.layer(*layers).properties(height=300), width="stretch")
-
-        with st.expander("Weekly forecast table"):
+    if not filtered_summary.empty:
+        with st.expander("All products"):
+            display_cols = [
+                c
+                for c in ("sku_id", "sku_name", "category", "sub_category", "price_band", "p10_total",
+                          "p50_total", "p90_total", "buy_qty", "is_low_conf", "unsure_score")
+                if c in filtered_summary.columns
+            ]
             st.dataframe(
-                _style_table(sku_weeks).format(
-                    {col: "{:,.1f}" for col in ("p10", "p50", "p90", "analogue_blend") if col in sku_weeks.columns}
-                ),
+                _style_table(_plain_values(filtered_summary[display_cols]), low_conf_col="is_low_conf"),
                 width="stretch",
                 hide_index=True,
+                column_config=PLAIN_COLUMNS,
             )
 
-    with col_right:
-        st.markdown("#### Confidence & Uncertainty")
-        unc_detail_df: pd.DataFrame | None = ctx["uncertainty_detail_df"]  # type: ignore[assignment]
-        lc_df: pd.DataFrame | None = ctx["least_conf_df"]  # type: ignore[assignment]
-        if unc_detail_df is not None and selected_sku in set(unc_detail_df["sku_id"]):
-            u_row = unc_detail_df[unc_detail_df["sku_id"] == selected_sku].iloc[0]
-            comp_df = pd.DataFrame(
-                {
-                    "Component": ["Distance", "Disagreement", "Range Width", "Unseen Attrs"],
-                    "Score": [u_row["distance"], u_row["disagreement"], u_row["range_width"], u_row["unseen"]],
-                }
-            )
-            comp_chart = (
-                alt.Chart(comp_df)
-                .mark_bar(cornerRadiusEnd=4, color="#f59e0b")
-                .encode(
-                    x=alt.X("Score:Q", scale=alt.Scale(domain=[0, 1]), title="Normalized Contribution (0-1)"),
-                    y=alt.Y("Component:N", sort=None, title=None),
-                    tooltip=["Component", alt.Tooltip("Score:Q", format=".3f")],
-                )
-                .properties(height=180)
-            )
-            st.altair_chart(comp_chart, width="stretch")
-            st.info(f"{u_row['reason_1']}. {u_row['reason_2']}.")
-        elif "distance" in sku_meta.index and pd.notna(sku_meta["distance"]):
-            comp_df = pd.DataFrame(
-                {
-                    "Component": ["Distance", "Disagreement", "Range Width", "Unseen Attrs"],
-                    "Score": [sku_meta["distance"], sku_meta["disagreement"], sku_meta["range_width"], sku_meta["unseen"]],
-                }
-            )
-            comp_chart = (
-                alt.Chart(comp_df)
-                .mark_bar(cornerRadiusEnd=4, color="#3b82f6")
-                .encode(
-                    x=alt.X("Score:Q", scale=alt.Scale(domain=[0, 1]), title="Normalized Contribution (0-1)"),
-                    y=alt.Y("Component:N", sort=None, title=None),
-                )
-                .properties(height=180)
-            )
-            st.altair_chart(comp_chart, width="stretch")
-        elif lc_df is not None and selected_sku in set(lc_df["sku_id"]):
-            st.info(str(lc_df[lc_df["sku_id"] == selected_sku].iloc[0]["reason"]))
-        else:
-            st.caption("Detailed per-component uncertainty bars are available for the top-10 uncertain SKUs or when history CSVs are loaded in data/ (or R4_DATA).")
+    with st.expander("How accurate is this?"):
+        _render_accuracy(ctx, p50_reconciled)
 
-    st.divider()
-    st.markdown("#### Expected Demand Decomposition (Analogue Blend + Top SHAP Drivers)")
+
+def _weekly_chart(result: dict) -> alt.LayerChart:
+    """Weekly expected units with the likely range, holiday weeks shaded and labelled."""
+    weeks = pd.DataFrame(result["weeks"])
+    weeks["Week"] = weeks["week"].map(lambda n: f"Week {n}")
+    weeks["Holiday"] = weeks["holidays"].map(lambda h: ", ".join(h))
+    order = list(weeks["Week"])
+    x = alt.X("Week:O", sort=order, title="Week after launch")
+    layers = []
+    hol = weeks[weeks["Holiday"] != ""]
+    if not hol.empty:
+        layers.append(
+            alt.Chart(hol).mark_rect(opacity=0.18, color="#f59e0b").encode(
+                x=x, tooltip=[alt.Tooltip("Holiday:N", title="Holiday")]
+            )
+        )
+        layers.append(
+            alt.Chart(hol).mark_text(baseline="top", dy=4, color="#f59e0b", fontWeight="bold").encode(
+                x=x, y=alt.value(0), text="Holiday:N"
+            )
+        )
+    tooltip = [
+        alt.Tooltip("Week:O", title="Week"),
+        alt.Tooltip("p50:Q", title="Expected units", format=",.0f"),
+        alt.Tooltip("p10:Q", title="Low estimate", format=",.0f"),
+        alt.Tooltip("p90:Q", title="High estimate", format=",.0f"),
+    ]
+    layers.append(
+        alt.Chart(weeks).mark_area(opacity=0.22, color="#3b82f6").encode(
+            x=x, y=alt.Y("p10:Q", title="Units"), y2="p90:Q", tooltip=tooltip
+        )
+    )
+    layers.append(
+        alt.Chart(weeks).mark_line(point=True, strokeWidth=2.5, color="#2563eb").encode(
+            x=x, y="p50:Q", tooltip=tooltip
+        )
+    )
+    return alt.layer(*layers).properties(height=300)
+
+
+def _render_product_details_tab(
+    selected_sku: str,
+    summary_df: pd.DataFrame,
+    names: dict[str, str],
+    ctx: dict[str, object],
+    launch_dates: dict[str, str],
+) -> None:
+    """Plain statements first, then the weekly chart; the technical breakdown behind a toggle."""
+    result = _sku_result(selected_sku, summary_df, ctx, launch_dates)
+    text = explain.explain_text(result)
+    st.subheader(names.get(selected_sku, selected_sku))
+    if selected_sku in names:
+        st.caption(f"SKU {selected_sku}")
+    ui_theme.statement_block(
+        "What to expect",
+        [text["headline"], text["range"], *text["reasons"], text["confidence"], text["buy"], text["holiday"]],
+    )
+
+    st.markdown("#### Week by week")
+    st.altair_chart(_weekly_chart(result), width="stretch")
+    if not launch_dates:
+        st.caption("Holiday weeks are shown when the product list with launch dates (new_skus.csv) is available.")
+
+    if st.toggle("Show details", value=False):
+        _render_product_breakdown(selected_sku, summary_df, ctx, result)
+
+
+def _render_product_breakdown(selected_sku: str, summary_df: pd.DataFrame, ctx: dict[str, object], result: dict) -> None:
+    """How the expected units add up, what drives the uncertainty, and the weekly table."""
+    sku_meta = summary_df[summary_df["sku_id"] == selected_sku].iloc[0]
+    st.markdown("#### How the expected units add up")
     exp_df: pd.DataFrame | None = ctx["explanations_df"]  # type: ignore[assignment]
     if exp_df is not None and selected_sku in set(exp_df["sku_id"]):
         erow = exp_df[exp_df["sku_id"] == selected_sku].iloc[0]
         parts = [
-            {"Part": "Analogue blend (50% share)", "Units": float(erow["analogue_blend_units"])},
-            {"Part": "Model baseline (50% GBDT intercept)", "Units": float(erow["base_units"])},
+            {"Part": "Sales of similar past products (half of the forecast)", "Units": float(erow["analogue_blend_units"])},
+            {"Part": "Typical starting point for any product", "Units": float(erow["base_units"])},
         ]
         for idx in range(1, 6):
-            dname = str(erow[f"driver_{idx}_name"])
-            dval = float(erow[f"driver_{idx}_units"])
-            parts.append({"Part": f"SHAP #{idx}: {_pretty_driver_label(dname)}", "Units": dval})
-        parts.append({"Part": "Other 107 features", "Units": float(erow["other_drivers_units"])})
+            parts.append({
+                "Part": f"#{idx}: {explain.plain_label(erow[f'driver_{idx}_name'])}",
+                "Units": float(erow[f"driver_{idx}_units"]),
+            })
+        parts.append({"Part": "All other factors", "Units": float(erow["other_drivers_units"])})
         parts_df = pd.DataFrame(parts)
-        parts_df["Direction"] = np.where(parts_df["Units"] >= 0, "Positive", "Negative")
-
-        shap_chart = (
+        parts_df["Direction"] = np.where(parts_df["Units"] >= 0, "Adds", "Takes away")
+        st.altair_chart(
             alt.Chart(parts_df)
             .mark_bar(cornerRadiusEnd=3)
             .encode(
-                x=alt.X("Units:Q", title="Expected demand contribution (units)"),
+                x=alt.X("Units:Q", title="Units over 8 weeks"),
                 y=alt.Y("Part:N", sort=None, title=None),
                 color=alt.Color(
                     "Direction:N",
-                    scale=alt.Scale(domain=["Positive", "Negative"], range=["#10b981", "#ef4444"]),
+                    scale=alt.Scale(domain=["Adds", "Takes away"], range=["#10b981", "#ef4444"]),
                     legend=None,
                 ),
-                tooltip=["Part", alt.Tooltip("Units:Q", format=",.1f")],
+                tooltip=["Part", alt.Tooltip("Units:Q", format=",.0f")],
             )
-            .properties(height=280)
+            .properties(height=280),
+            width="stretch",
         )
-        st.altair_chart(shap_chart, width="stretch")
-        parts_sum = float(parts_df["Units"].sum())
-        st.caption(f"Parts total: {parts_sum:,.2f} units vs. Expected demand: {float(erow['p50_total']):,.2f} units.")
+        st.caption(
+            f"The parts add up to {float(parts_df['Units'].sum()):,.0f} units, "
+            f"the expected {float(erow['p50_total']):,.0f} units."
+        )
     else:
-        st.caption("FULL_CODE/explanations.csv not found for SHAP decomposition.")
+        st.caption("The breakdown needs explanations.csv.")
+
+    st.markdown("#### What makes this forecast less certain")
+    unc_detail_df: pd.DataFrame | None = ctx["uncertainty_detail_df"]  # type: ignore[assignment]
+    comp_source = None
+    if unc_detail_df is not None and selected_sku in set(unc_detail_df["sku_id"]):
+        comp_source = unc_detail_df[unc_detail_df["sku_id"] == selected_sku].iloc[0]
+    elif "distance" in sku_meta.index and pd.notna(sku_meta["distance"]):
+        comp_source = sku_meta
+    if comp_source is not None:
+        comp_df = pd.DataFrame(
+            {"Signal": list(COMPONENT_NAMES.values()), "Score": [float(comp_source[c]) for c in COMPONENT_NAMES]}
+        )
+        st.altair_chart(
+            alt.Chart(comp_df)
+            .mark_bar(cornerRadiusEnd=4, color="#f59e0b")
+            .encode(
+                x=alt.X("Score:Q", scale=alt.Scale(domain=[0, 1]), title="Strength (0 to 1)"),
+                y=alt.Y("Signal:N", sort=None, title=None),
+                tooltip=["Signal", alt.Tooltip("Score:Q", format=".2f")],
+            )
+            .properties(height=180),
+            width="stretch",
+        )
+    else:
+        st.caption(
+            "These signals are shown for the 10 least-confident products, or for every product when "
+            "the history files are available."
+        )
+
+    weeks_view = pd.DataFrame(result["weeks"])[["week", "p10", "p50", "p90"]]
+    st.dataframe(
+        weeks_view,
+        width="stretch",
+        hide_index=True,
+        column_config={
+            "week": st.column_config.NumberColumn("Week", format="%d"),
+            "p10": st.column_config.NumberColumn("Low estimate", format="%,.0f"),
+            "p50": st.column_config.NumberColumn("Expected units", format="%,.0f"),
+            "p90": st.column_config.NumberColumn("High estimate", format="%,.0f"),
+        },
+    )
 
 
-def _render_buy_override_tab(selected_sku: str, summary_df: pd.DataFrame) -> None:
-    """Render buy-quantity recommendation, manual override log, and CSV download."""
+def _render_buy_plan_tab(
+    selected_sku: str,
+    summary_df: pd.DataFrame,
+    names: dict[str, str],
+    ctx: dict[str, object],
+    launch_dates: dict[str, str],
+) -> None:
+    """Recommended buy with the plain buy sentence, manual override log, and CSV download."""
     if "override_history" not in st.session_state:
         st.session_state.override_history = []
 
     sku_row = summary_df[summary_df["sku_id"] == selected_sku].iloc[0]
     recommended = int(sku_row["buy_qty"])
     p50_val = float(sku_row["p50_total"])
+    text = explain.explain_text(_sku_result(selected_sku, summary_df, ctx, launch_dates))
 
-    col1, col2, col3 = st.columns(3)
-    col1.metric("Override baseline buy", f"{recommended:,} units")
-    col2.metric("Override expected demand", f"{p50_val:,.0f} units")
-    col3.metric("Buy Ratio Applied", f"{float(sku_row['ratio_used']):.4f}", "Low conf" if sku_row["is_low_conf"] else "Global")
+    st.subheader(names.get(selected_sku, selected_sku))
+    ui_theme.statement_block("Buy plan", [text["buy"]])
+    ui_theme.metric_row([
+        {"label": "Recommended buy for this product", "value": f"{recommended:,} units"},
+        {"label": "Expected units for this product", "value": f"{p50_val:,.0f} units"},
+        {"label": "Extra cover added", "value": "Yes" if bool(sku_row["is_low_conf"]) else "No"},
+    ])
 
     override_qty = st.number_input(
-        "Enter planner purchase quantity",
+        "Your purchase quantity",
         min_value=0,
         value=recommended,
         step=1,
         key=f"override_{selected_sku}",
     )
 
-    if st.button("Save Quantity Override", type="primary"):
+    if st.button("Save quantity override", type="primary"):
         st.session_state.override_history.append(
             {
                 "SKU": selected_sku,
-                "System Recommendation": recommended,
-                "Manual Quantity": int(override_qty),
+                "Recommended": recommended,
+                "Your quantity": int(override_qty),
                 "Difference": int(override_qty) - recommended,
             }
         )
@@ -668,30 +794,29 @@ def _render_buy_override_tab(selected_sku: str, summary_df: pd.DataFrame) -> Non
         st.success(f"Override saved for {selected_sku}: {int(override_qty):,} units.")
 
     if st.session_state.override_history:
-        st.subheader("Recent Quantity Overrides")
-        ov_df = pd.DataFrame(st.session_state.override_history)
-        st.dataframe(_style_table(ov_df), width="stretch", hide_index=True)
+        st.markdown("#### Recent overrides")
+        st.dataframe(_style_table(pd.DataFrame(st.session_state.override_history)), width="stretch", hide_index=True)
     else:
-        st.info("No manual overrides recorded in this session.")
+        st.info("No overrides saved in this session.")
 
     export_df = summary_df[["sku_id", "buy_qty", "p50_total", "ratio_used", "is_low_conf"]].copy()
     if st.session_state.override_history:
         latest = pd.DataFrame(st.session_state.override_history).drop_duplicates("SKU", keep="last")
-        ov_map = dict(zip(latest["SKU"], latest["Manual Quantity"]))
+        ov_map = dict(zip(latest["SKU"], latest["Your quantity"]))
         export_df["planner_buy_qty"] = export_df["sku_id"].map(ov_map).fillna(export_df["buy_qty"]).astype(int)
     else:
         export_df["planner_buy_qty"] = export_df["buy_qty"]
 
     st.download_button(
-        "Download Buy Plan CSV",
+        "Download buy plan (CSV)",
         data=export_df.to_csv(index=False).encode("utf-8"),
         file_name="buy_plan_with_overrides.csv",
         mime="text/csv",
     )
 
 
-def _render_benchmark_tab(ctx: dict[str, object], p50_reconciled: bool) -> None:
-    """Render holdout WAPE/coverage/primary metrics and strictly reconciled cost comparison."""
+def _render_accuracy(ctx: dict[str, object], p50_reconciled: bool) -> None:
+    """Dev holdout accuracy vs the organisers' baseline, and the strictly reconciled cost comparison."""
     truth_df: pd.DataFrame | None = ctx["truth_df"]  # type: ignore[assignment]
     baseline_dev_df: pd.DataFrame | None = ctx["baseline_dev_df"]  # type: ignore[assignment]
     model_dev_df: pd.DataFrame | None = ctx["model_dev_df"]  # type: ignore[assignment]
@@ -701,88 +826,91 @@ def _render_benchmark_tab(ctx: dict[str, object], p50_reconciled: bool) -> None:
     if truth_df is not None and baseline_dev_df is not None and model_dev_df is not None:
         reconciled_dev = _reconcile_dev_costs(truth_df, baseline_dev_df, model_dev_df)
 
-    st.subheader("107-SKU Dev Holdout vs Organizers' Baseline")
     if reconciled_dev is not None:
         bm = reconciled_dev["baseline_metrics"]
         mm = reconciled_dev["model_metrics"]
-        source_caption = "Evaluated live against dev_truth.csv"
+        source_caption = "Checked live against dev_truth.csv: 107 past products held back from training."
     elif metrics_final is not None:
         bm = metrics_final["organizers_baseline_dev"]["metrics"]
         mm = metrics_final["dev_holdout"]["holdout_after"]
-        source_caption = "Loaded from FULL_CODE/artifacts/metrics_final.json"
+        source_caption = "From artifacts/metrics_final.json: 107 past products held back from training."
     else:
-        st.caption("The baseline comparison needs dev_truth.csv or artifacts/metrics_final.json.")
+        st.caption("The accuracy check needs dev_truth.csv or artifacts/metrics_final.json.")
         return
 
     st.caption(source_caption)
+    ui_theme.metric_row([
+        {"label": "Forecast error (lower is better)", "value": f"{mm['wape']:.4f}",
+         "delta": f"{bm['wape'] - mm['wape']:+.4f} better than the baseline"},
+        {"label": "Sales inside our range", "value": f"{mm['coverage']:.2%}", "delta": f"target {TARGET_COVERAGE:.0%}"},
+        {"label": "Competition score (higher is better)", "value": f"{mm['primary_score']:.4f}",
+         "delta": f"{mm['primary_score'] - bm['primary_score']:+.4f} vs the baseline"},
+    ])
     comp_tbl = pd.DataFrame(
         {
-            "Metric": ["WAPE (lower is better)", "P10–P90 Coverage (target 80%)", "Primary Score (higher is better)"],
-            "Organizers' Baseline": [bm["wape"], bm["coverage"], bm["primary_score"]],
-            "Final Model": [mm["wape"], mm["coverage"], mm["primary_score"]],
+            "Measure": [
+                "Forecast error (lower is better)",
+                "Sales inside our range (target 80%)",
+                "Competition score (higher is better)",
+            ],
+            "Organisers' baseline": [bm["wape"], bm["coverage"], bm["primary_score"]],
+            "Our model": [mm["wape"], mm["coverage"], mm["primary_score"]],
         }
     )
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Model WAPE", f"{mm['wape']:.4f}", f"{bm['wape'] - mm['wape']:+.4f} better vs baseline")
-    c2.metric("Model Coverage", f"{mm['coverage']:.2%}", f"Target {TARGET_COVERAGE:.0%}")
-    c3.metric("Primary Score", f"{mm['primary_score']:.4f}", f"{mm['primary_score'] - bm['primary_score']:+.4f} vs baseline")
     st.dataframe(
-        _style_table(comp_tbl).format({"Organizers' Baseline": "{:.4f}", "Final Model": "{:.4f}"}),
+        _style_table(comp_tbl).format({"Organisers' baseline": "{:.4f}", "Our model": "{:.4f}"}),
         width="stretch",
         hide_index=True,
     )
 
-    st.divider()
-    st.subheader("Inventory Cost Analysis")
-    st.caption(f"Unit cost weights: Stockout cost = {CU}, Leftover cost = {CO} (no currency assumed).")
-
+    st.markdown("#### Stock cost")
+    st.caption(f"Cost weights: Stockout cost = {CU}, Leftover cost = {CO} (no currency assumed).")
     if reconciled_dev is not None and reconciled_dev["costs_reconciled"] and p50_reconciled:
         bc = float(reconciled_dev["baseline_cost"])  # type: ignore[arg-type]
         mc = float(reconciled_dev["model_cost"])  # type: ignore[arg-type]
-        saved = bc - mc
-        k1, k2, k3 = st.columns(3)
-        k1.metric("Baseline Cost", f"{bc:,.0f}")
-        k2.metric("Our Model Cost", f"{mc:,.0f}")
-        k3.metric("Cost Reduction", f"{saved:,.0f}")
-
-        cost_chart = (
-            alt.Chart(pd.DataFrame({"Model": ["Organizers' Baseline", "Final Model"], "Cost": [bc, mc]}))
+        ui_theme.metric_row([
+            {"label": "Baseline Cost", "value": f"{bc:,.0f}"},
+            {"label": "Our Model Cost", "value": f"{mc:,.0f}"},
+            {"label": "Cost Reduction", "value": f"{bc - mc:,.0f}"},
+        ])
+        st.altair_chart(
+            alt.Chart(pd.DataFrame({"Model": ["Organisers' baseline", "Our model"], "Cost": [bc, mc]}))
             .mark_bar(cornerRadiusEnd=6)
             .encode(
                 x=alt.X("Model:N", title=None),
-                y=alt.Y("Cost:Q", title="Total Dev Holdout Cost (units * weight)"),
+                y=alt.Y("Cost:Q", title="Total stock cost on the 107 held-back products"),
                 color=alt.Color(
                     "Model:N",
-                    scale=alt.Scale(domain=["Organizers' Baseline", "Final Model"], range=["#64748b", "#10b981"]),
+                    scale=alt.Scale(domain=["Organisers' baseline", "Our model"], range=["#64748b", "#10b981"]),
                     legend=None,
                 ),
                 tooltip=["Model", alt.Tooltip("Cost:Q", format=",.0f")],
             )
-            .properties(height=240)
+            .properties(height=240),
+            width="stretch",
         )
-        st.altair_chart(cost_chart, width="stretch")
     else:
-        st.caption("Cost comparison is displayed only when live dev_truth.csv ties out across identical SKUs and weeks.")
+        st.caption("The cost comparison is shown only when dev_truth.csv matches the same products and weeks exactly.")
 
     fig_dir = CODE_DIR / "artifacts" / "figures"
     figs = [
-        ("Summary vs Baseline", fig_dir / "summary_vs_baseline.png"),
-        ("Coverage Before & After CQR", fig_dir / "coverage_before_after.png"),
-        ("Interval Score Before & After CQR", fig_dir / "interval_score_before_after.png"),
+        ("Summary vs baseline", fig_dir / "summary_vs_baseline.png"),
+        ("Range coverage before and after calibration", fig_dir / "coverage_before_after.png"),
+        ("Range quality before and after calibration", fig_dir / "interval_score_before_after.png"),
     ]
     available_figs = [(label, path) for label, path in figs if path.is_file()]
     if available_figs:
-        with st.expander("Diagnostic Figures"):
-            cols = st.columns(len(available_figs))
-            for col, (label, path) in zip(cols, available_figs):
-                col.image(str(path), caption=label, width="stretch")
+        st.markdown("#### Charts")
+        cols = st.columns(len(available_figs))
+        for col, (label, path) in zip(cols, available_figs):
+            col.image(str(path), caption=label, width="stretch")
 
 
 def main() -> None:
     """Render the New SKU Launch Demand Forecast dashboard."""
     st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
     st.title("New SKU Launch Demand Forecast")
-    st.caption("8-week cold-start demand forecasting, uncertainty diagnostics, and buy-quantity decisions")
+    st.caption("How many units each new product will sell in its first 8 weeks, and how many to buy")
 
     if os.environ.get("R4_DATA"):
         data_dir_str = os.environ["R4_DATA"]
@@ -794,6 +922,8 @@ def main() -> None:
         data_dir_str = str(data_mod.DATA_DIR)
     ctx = _run_live_data_or_fallback(data_dir_str)
     summary_df, p50_reconciled = _build_sku_summary(ctx)
+    names = _product_names(summary_df, ctx) if not summary_df.empty else {}
+    launch_dates = _launch_dates(data_dir_str)
 
     with st.sidebar:
         st.header("Controls")
@@ -803,18 +933,24 @@ def main() -> None:
         if not filtered.empty:
             if "category" in filtered.columns and filtered["category"].notna().any():
                 cats = ["All"] + sorted(filtered["category"].dropna().unique().tolist())
-                chosen_cat = st.selectbox("Category", cats)
+                chosen_cat = st.selectbox(
+                    "Category", cats, format_func=lambda c: c if c == "All" else str(c).replace("_", " ")
+                )
                 if chosen_cat != "All":
                     filtered = filtered[filtered["category"] == chosen_cat]
 
-            conf_filter = st.radio("Confidence", ["All", "High Confidence", "Low Confidence"], horizontal=False)
-            if conf_filter == "High Confidence":
+            conf_filter = st.radio("Show", ["All products", "Confident", "Needs a closer look"], horizontal=False)
+            if conf_filter == "Confident":
                 filtered = filtered[~filtered["is_low_conf"].astype(bool)]
-            elif conf_filter == "Low Confidence":
+            elif conf_filter == "Needs a closer look":
                 filtered = filtered[filtered["is_low_conf"].astype(bool)]
 
             sku_options = filtered["sku_id"].tolist() or summary_df["sku_id"].tolist()
-            selected_sku = st.selectbox("Inspect SKU", sku_options)
+            selected_sku = st.selectbox(
+                "Find a product (type to search)",
+                sku_options,
+                format_func=lambda s: _product_label(s, names),
+            )
         else:
             selected_sku = ""
 
@@ -827,40 +963,18 @@ def main() -> None:
         st.error("No forecast predictions found in DATA_DIR or submission/R4_predictions.csv.")
         return
 
-    metrics_final: dict | None = ctx["metrics_final"]  # type: ignore[assignment]
-    primary_score = (
-        f"{metrics_final['dev_holdout']['holdout_after']['primary_score']:.4f}"
-        if metrics_final and "dev_holdout" in metrics_final
-        else "—"
-    )
-
-    k1, k2, k3, k4 = st.columns(4)
-    k1.metric("Forecasted SKUs", f"{len(filtered):,}", f"of {len(summary_df):,} total")
-    k2.metric("Expected demand (units)", f"{filtered['p50_total'].sum():,.0f}")
-    k3.metric("Recommended buy (units)", f"{int(filtered['buy_qty'].sum()):,}")
-    k4.metric("Low-Confidence SKUs", f"{int(filtered['is_low_conf'].sum()):,}", f"Dev score {primary_score}")
-    tab_overview, tab_sku, tab_buy, tab_bench, tab_new, tab_holiday = st.tabs(
-        [
-            "Portfolio Overview",
-            "SKU Explorer",
-            "Buy Override & Export",
-            "Holdout & Costs",
-            "New Product",
-            "Holiday Impact",
-        ]
+    tab_overview, tab_product, tab_buy, tab_new, tab_holiday = st.tabs(
+        ["Overview", "Product details", "Buy plan", "New product", "Holiday impact"]
     )
 
     with tab_overview:
-        _render_overview_tab(filtered, ctx["least_conf_df"])
+        _render_overview_tab(filtered, summary_df, names, ctx, p50_reconciled)
 
-    with tab_sku:
-        _render_sku_explorer_tab(selected_sku, summary_df, ctx)
+    with tab_product:
+        _render_product_details_tab(selected_sku, summary_df, names, ctx, launch_dates)
 
     with tab_buy:
-        _render_buy_override_tab(selected_sku, summary_df)
-
-    with tab_bench:
-        _render_benchmark_tab(ctx, p50_reconciled)
+        _render_buy_plan_tab(selected_sku, summary_df, names, ctx, launch_dates)
 
     with tab_new:
         render_new_product_tab()
