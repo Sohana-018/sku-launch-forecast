@@ -420,3 +420,62 @@ def test_fit_encoder_zero_std_single_row_and_unseen_subcategory():
     vec_unseen = similarity.features(unseen_sub, encoder=enc, mode="final")
     assert np.isfinite(vec_unseen).all()
     assert vec_unseen[-4] == 0.0
+
+
+def test_neighbours_for_matches_batch_on_ten_pack_skus_and_unseen():
+    import data as data_mod
+    import model as model_mod
+    import predict as predict_mod
+
+    ddir = data_mod.resolve_data_dir()
+    raw_h = pd.read_csv(ddir / "sku_attributes_history.csv", dtype={"sku_id": str})
+    raw_h["sku_id"] = raw_h["sku_id"].astype(str).str.strip()
+    sku_name_map = dict(zip(raw_h["sku_id"], raw_h["sku_name"].astype(str).str.strip()))
+
+    curves, elig_attrs = data_mod.build_training_table(
+        attrs_path=ddir / "sku_attributes_history.csv",
+        sales_path=ddir / "weekly_sales_history.csv",
+        calendar_path=ddir / "holiday_calendar.csv",
+        verbose=False,
+    )
+    pool = model_mod.build_analogue_pool(elig_attrs, curves, full_history_attrs=raw_h)
+    bundle = {"pool": pool, "encoder": pool["encoder"], "settings": {"k": 5}}
+
+    new_skus = predict_mod.load_new_skus_table(ddir / "new_skus.csv").head(10)
+    target_features, _, _ = model_mod.build_sku_features(new_skus, encoder=bundle["encoder"], mode="final")
+
+    for i, (_, row) in enumerate(new_skus.iterrows()):
+        near_idx, batch_dists = similarity.find_neighbours(
+            target_features[i],
+            pool["features"],
+            k=5,
+            mode="final",
+            pool_sku_ids=pool["sku_ids"],
+        )
+        batch_ids = [str(pool["sku_ids"][j]) for j in near_idx]
+        batch_units = [float(np.sum(pool["sales"][j])) for j in near_idx]
+
+        got = similarity.neighbours_for(row.to_dict(), bundle)
+        assert len(got) == 5
+        assert [g["sku_id"] for g in got] == batch_ids
+        assert [g["sku_name"] for g in got] == [sku_name_map[sid] for sid in batch_ids]
+        np.testing.assert_allclose([g["distance"] for g in got], batch_dists, rtol=0.0, atol=1e-12)
+        np.testing.assert_allclose([g["units_8wk"] for g in got], batch_units, rtol=0.0, atol=1e-12)
+        assert [g["distance"] for g in got] == sorted(g["distance"] for g in got)
+
+    unseen_product = {
+        "sku_id": "NEW-UNSEEN-001",
+        "category": "apparel",
+        "sub_category": "kurtas",
+        "colour": "Unicorn Sparkle",
+        "material": "Space Foam",
+        "price_inr": 1299,
+        "price_band": "mid",
+        "brand_tier": "national_brand",
+        "launch_month": 8,
+        "marketing_spend_flag": 1,
+    }
+    unseen_nbrs = similarity.neighbours_for(unseen_product, bundle)
+    assert len(unseen_nbrs) == 5
+    assert all(set(r.keys()) == {"sku_id", "sku_name", "distance", "units_8wk"} for r in unseen_nbrs)
+    assert [r["distance"] for r in unseen_nbrs] == sorted(r["distance"] for r in unseen_nbrs)

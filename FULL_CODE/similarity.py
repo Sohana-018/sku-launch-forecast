@@ -18,6 +18,7 @@ from config import (
     CONF_PERCENTILE,
     FINAL_EPS,
     FINAL_WEIGHTS,
+    HORIZON,
     K_NEIGHBOURS,
     LOW_CONF_BLEND_WEIGHT,
     MONTHS_PER_YEAR,
@@ -337,38 +338,127 @@ def analogue_blends(
     return blends
 
 
+def query_neighbours(
+    product_row,
+    encoder: dict,
+    pool_features: np.ndarray,
+    pool_sku_ids,
+    k: int = K_NEIGHBOURS,
+    mode: str = "final",
+) -> tuple[np.ndarray, np.ndarray]:
+    """Encode one product row and return (pool_indices, distances) using find_neighbours."""
+    _check_mode(mode)
+    row = dict(product_row) if isinstance(product_row, Mapping) else product_row
+    if isinstance(row, dict) and (row.get("launch_month") is None or pd.isna(row.get("launch_month"))):
+        if row.get("launch_date"):
+            row["launch_month"] = int(pd.Timestamp(row["launch_date"]).month)
+    target = features(row, encoder=encoder, mode=mode)
+    k_eff = min(int(k), len(pool_features))
+    return find_neighbours(
+        target,
+        pool_features,
+        k=k_eff,
+        mode=mode,
+        pool_sku_ids=pool_sku_ids,
+    )
+
+
+_SKU_NAMES_CACHE: dict[str, dict[str, str]] = {}
+_HISTORY_POOL_CACHE: dict[str, tuple[dict, np.ndarray, np.ndarray, np.ndarray]] = {}
+
+
+def _load_sku_names_map(attrs_df: pd.DataFrame | None = None) -> dict[str, str]:
+    """Return {sku_id: sku_name} from sku_attributes_history.csv (or pool attrs fallback)."""
+    names: dict[str, str] = {}
+    if isinstance(attrs_df, pd.DataFrame) and {"sku_id", "sku_name"}.issubset(attrs_df.columns):
+        for sid, sname in zip(attrs_df["sku_id"], attrs_df["sku_name"]):
+            sid_s = str(sid).strip()
+            sname_s = str(sname).strip() if pd.notna(sname) else sid_s
+            names[sid_s] = sname_s or sid_s
+        if names:
+            return names
+
+    try:
+        import data as data_mod
+
+        data_dir = data_mod.resolve_data_dir()
+    except (FileNotFoundError, ImportError, OSError):
+        return names
+
+    cache_key = str(data_dir)
+    if cache_key not in _SKU_NAMES_CACHE:
+        hist_path = data_dir / "sku_attributes_history.csv"
+        raw = pd.read_csv(hist_path, usecols=["sku_id", "sku_name"], dtype={"sku_id": str})
+        _SKU_NAMES_CACHE[cache_key] = {
+            str(sid).strip(): (str(sname).strip() if pd.notna(sname) and str(sname).strip() else str(sid).strip())
+            for sid, sname in zip(raw["sku_id"], raw["sku_name"])
+        }
+    return _SKU_NAMES_CACHE[cache_key]
+
+
+def _resolve_pool_from_bundle_or_data(bundle: dict | None) -> tuple[dict, np.ndarray, np.ndarray, np.ndarray, dict[str, str]]:
+    """Extract (encoder, pool_sku_ids, pool_features, pool_sales, sku_names) from bundle or disk."""
+    if isinstance(bundle, Mapping) and "pool" in bundle and "encoder" in bundle:
+        pool = bundle["pool"]
+        encoder = bundle["encoder"]
+        pool_sku_ids = np.asarray([str(x).strip() for x in pool["sku_ids"]], dtype=str)
+        pool_features = np.asarray(pool["features"], dtype=float)
+        pool_sales = np.asarray(pool["sales"], dtype=float)
+        sku_names = _load_sku_names_map(pool.get("attrs"))
+        return encoder, pool_sku_ids, pool_features, pool_sales, sku_names
+
+    import data as data_mod
+
+    data_dir = data_mod.resolve_data_dir()
+    cache_key = str(data_dir)
+    if cache_key not in _HISTORY_POOL_CACHE:
+        raw_hist = pd.read_csv(data_dir / "sku_attributes_history.csv", dtype={"sku_id": str})
+        raw_hist["sku_id"] = raw_hist["sku_id"].astype(str).str.strip()
+        encoder = fit_encoder(raw_hist)
+        curves_df, elig_attrs = data_mod.build_training_table(
+            attrs_path=data_dir / "sku_attributes_history.csv",
+            sales_path=data_dir / "weekly_sales_history.csv",
+            calendar_path=data_dir / "holiday_calendar.csv",
+            verbose=False,
+        )
+        elig_attrs = elig_attrs.copy()
+        elig_attrs["sku_id"] = elig_attrs["sku_id"].astype(str).str.strip()
+        sales_pivot = (
+            curves_df[curves_df["week_number"].between(1, HORIZON)]
+            .pivot(index="sku_id", columns="week_number", values="national_units")[list(range(1, HORIZON + 1))]
+        )
+        elig_attrs = elig_attrs[elig_attrs["sku_id"].isin(sales_pivot.index)].reset_index(drop=True)
+        p_ids = elig_attrs["sku_id"].to_numpy(dtype=str)
+        p_sales = sales_pivot.reindex(p_ids).to_numpy(dtype=float)
+        p_feats = np.asarray([features(row, encoder=encoder, mode="final") for _, row in elig_attrs.iterrows()], dtype=float)
+        _HISTORY_POOL_CACHE[cache_key] = (encoder, p_ids, p_feats, p_sales)
+
+    encoder, p_ids, p_feats, p_sales = _HISTORY_POOL_CACHE[cache_key]
+    sku_names = _load_sku_names_map()
+    return encoder, p_ids, p_feats, p_sales, sku_names
+
+
 def neighbours_for(product_row, bundle=None) -> list[dict]:
-    """Return five fixture analogue rows (sku_id, sku_name, distance, units_8wk) for one product."""
-    _ = (product_row, bundle)
-    return [
-        {
-            "sku_id": "HIST-0001",
-            "sku_name": "Kavyora Cotton Kurta - Navy Blue",
-            "distance": 0.42,
-            "units_8wk": 1480.0,
-        },
-        {
-            "sku_id": "HIST-0002",
-            "sku_name": "Maison Varenya Straight Kurta - Black",
-            "distance": 0.68,
-            "units_8wk": 1320.0,
-        },
-        {
-            "sku_id": "HIST-0003",
-            "sku_name": "Saffron Essentials Cotton Blend Kurta - Wine",
-            "distance": 0.85,
-            "units_8wk": 1610.0,
-        },
-        {
-            "sku_id": "HIST-0004",
-            "sku_name": "Rangvali Embroidered Kurta - Mustard Yellow",
-            "distance": 1.04,
-            "units_8wk": 1190.0,
-        },
-        {
-            "sku_id": "HIST-0005",
-            "sku_name": "Trailvik Casual Kurta - Off White",
-            "distance": 1.19,
-            "units_8wk": 1410.0,
-        },
-    ]
+    """Return the K nearest historical analogues sorted by distance ascending for one product."""
+    encoder, pool_sku_ids, pool_features, pool_sales, sku_names = _resolve_pool_from_bundle_or_data(bundle)
+    k = int(bundle.get("settings", {}).get("k", K_NEIGHBOURS)) if isinstance(bundle, Mapping) else K_NEIGHBOURS
+    near_idx, dists = query_neighbours(
+        product_row,
+        encoder=encoder,
+        pool_features=pool_features,
+        pool_sku_ids=pool_sku_ids,
+        k=k,
+        mode="final",
+    )
+    results: list[dict] = []
+    for idx, dist in zip(near_idx, dists):
+        sid = str(pool_sku_ids[int(idx)])
+        results.append(
+            {
+                "sku_id": sid,
+                "sku_name": str(sku_names.get(sid, sid)),
+                "distance": float(dist),
+                "units_8wk": float(np.sum(pool_sales[int(idx)])),
+            }
+        )
+    return results
