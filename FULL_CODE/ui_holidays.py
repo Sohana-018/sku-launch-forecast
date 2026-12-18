@@ -16,8 +16,8 @@ import ui_theme
 DATA_ERRORS = (FileNotFoundError, ValueError, KeyError, OSError, ImportError)
 NO_PACK_MESSAGE = "Holiday analysis needs the data pack (pack/data)."
 CALENDAR_END = dt.date(2026, 12, 28)
-BAR_COLOUR = "#2563eb"
-LESS_COLOUR = "#ef4444"
+BAR_COLOUR = ui_theme.THEME["accent"]
+LESS_COLOUR = ui_theme.THEME["negative"]
 DISCLAIMER = (
     "These are average uplifts seen in past sales. Our forecasts stay unchanged; "
     "the expected extra units are shown beside holiday weeks."

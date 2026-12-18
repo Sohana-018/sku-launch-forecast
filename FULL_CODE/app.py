@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import textwrap
 
 import altair as alt
 import numpy as np
@@ -34,60 +35,51 @@ st.set_page_config(
     layout="wide",
 )
 
-CUSTOM_CSS = """
-<style>
-.block-container {
-    padding-top: 1.1rem;
-    padding-bottom: 1.5rem;
-}
-div[data-testid="stMetric"] {
-    background: #1e293b;
-    border: 1px solid #334155;
-    border-radius: 10px;
-    padding: 0.75rem 0.95rem;
-}
-.conf-pill {
-    display: inline-block;
-    padding: 0.22rem 0.65rem;
-    border-radius: 999px;
-    font-size: 0.82rem;
-    font-weight: 600;
-}
-.conf-high {
-    background: rgba(16, 185, 129, 0.16);
-    color: #10b981;
-    border: 1px solid rgba(16, 185, 129, 0.45);
-}
-.conf-low {
-    background: rgba(245, 158, 11, 0.16);
-    color: #f59e0b;
-    border: 1px solid rgba(245, 158, 11, 0.45);
-}
-.quiet-source {
-    font-size: 0.75rem;
-    opacity: 0.65;
-    margin-top: 0.75rem;
-}
-</style>
-"""
+THEME = ui_theme.THEME
+CHART_SERIES = ui_theme.CHART_SERIES
+
+
+def _short_holiday_label(text: str, max_chars: int = 14) -> str:
+    """Truncate long holiday labels with an ellipsis so they fit inside a week column."""
+    clean = str(text).strip()
+    if len(clean) <= max_chars:
+        return clean
+    return clean[: max_chars - 1].rstrip(" ;,") + "…"
+
+
+def _configure_chart(chart: alt.TopLevelMixin) -> alt.TopLevelMixin:
+    """Apply ui_theme dark slate colours and series palette to an Altair chart."""
+    return (
+        chart.configure(background="transparent")
+        .configure_view(stroke=None)
+        .configure_axis(
+            labelColor=THEME["muted"],
+            titleColor=THEME["text"],
+            domainColor=THEME["border"],
+            tickColor=THEME["border"],
+            gridColor=THEME["border"],
+            gridOpacity=0.35,
+        )
+        .configure_range(category=list(CHART_SERIES))
+    )
 
 
 def _style_table(
     df: pd.DataFrame,
     low_conf_col: str | None = None,
 ) -> "pd.io.formats.style.Styler":
-    """Apply slate-800 theme styling (with subtle amber highlight for low-confidence rows)."""
+    """Apply card-surface theme styling (with subtle amber highlight for low-confidence rows)."""
     styler = df.style.set_properties(
         **{
-            "background-color": "#1e293b",
-            "color": "#e2e8f0",
-            "border-color": "#334155",
+            "background-color": THEME["card_surface"],
+            "color": THEME["text"],
+            "border-color": THEME["border"],
         }
     )
     if low_conf_col and low_conf_col in df.columns:
         def _highlight_row(row: pd.Series) -> list[str]:
             if bool(row[low_conf_col]):
-                return ["background-color: rgba(245, 158, 11, 0.14); color: #fde68a"] * len(row)
+                return ["background-color: rgba(245, 158, 11, 0.14); color: #FDE68A"] * len(row)
             return [""] * len(row)
 
         styler = styler.apply(_highlight_row, axis=1)
@@ -178,7 +170,7 @@ def _run_live_data_or_fallback(data_dir_str: str) -> dict[str, object]:
         else:
             preds_df = static["submission_df"]
             details_df = None
-            source_mode = f"Precomputed artifacts + {src_label} data"
+            source_mode = f"Precomputed artifacts + {src_label}"
     else:
         new_skus_df = None
         preds_df = static["submission_df"]
@@ -337,7 +329,7 @@ PLAIN_COLUMNS = {
     "buy_qty": st.column_config.NumberColumn("Recommended buy", format="%,d"),
     "is_low_conf": st.column_config.CheckboxColumn("Needs a closer look"),
     "unsure_score": st.column_config.NumberColumn("Uncertainty score (0-100)", format="%.1f"),
-    "reason": st.column_config.TextColumn("Why", width="large"),
+    "reason": st.column_config.TextColumn("Why", width=440),
 }
 COMPONENT_NAMES = {
     "distance": "Closest past products are far from it",
@@ -534,10 +526,19 @@ def _render_overview_tab(
     if least_conf_df is not None and not least_conf_df.empty:
         lc_view = least_conf_df.copy()
         lc_view.insert(1, "sku_name", lc_view["sku_id"].map(names))
+        if "sku_name" in lc_view.columns:
+            lc_view["sku_name"] = lc_view["sku_name"].map(
+                lambda v: textwrap.fill(str(v), width=30) if pd.notna(v) else v
+            )
+        if "reason" in lc_view.columns:
+            lc_view["reason"] = lc_view["reason"].map(
+                lambda v: textwrap.fill(str(v), width=46) if pd.notna(v) else v
+            )
         st.dataframe(
             _style_table(lc_view, low_conf_col="is_low_conf"),
             width="stretch",
             hide_index=True,
+            row_height=68,
             column_config=PLAIN_COLUMNS,
         )
     else:
@@ -551,35 +552,40 @@ def _render_overview_tab(
             _plain_values(filtered_summary)
             .groupby("category", as_index=False)
             .agg(products=("sku_id", "count"), expected=("p50_total", "sum"), recommended=("buy_qty", "sum"))
-            .rename(columns={"expected": "Expected units", "recommended": "Recommended buy"})
+            .sort_values("expected", ascending=False)
+            .reset_index(drop=True)
         )
-        cat_chart = (
-            alt.Chart(
-                cat_df.melt(
-                    id_vars=["category", "products"],
-                    value_vars=["Expected units", "Recommended buy"],
-                    var_name="series",
-                    value_name="units",
-                )
-            )
-            .mark_bar(cornerRadiusEnd=4)
-            .encode(
-                x=alt.X("category:N", title="Category"),
-                y=alt.Y("units:Q", title="Units over 8 weeks"),
-                xOffset="series:N",
-                color=alt.Color(
-                    "series:N",
-                    title=None,
-                    scale=alt.Scale(domain=["Expected units", "Recommended buy"], range=["#60a5fa", "#10b981"]),
-                ),
-                tooltip=[
-                    alt.Tooltip("category:N", title="Category"),
-                    alt.Tooltip("products:Q", title="Products"),
-                    alt.Tooltip("series:N", title="Measure"),
-                    alt.Tooltip("units:Q", title="Units", format=",.0f"),
-                ],
-            )
-            .properties(height=260)
+        cat_df["Expected label"] = cat_df["expected"].map(lambda v: f"{float(v):,.0f}")
+        order = cat_df["category"].tolist()
+        max_expected = max(1.0, float(cat_df["expected"].max()))
+        base = alt.Chart(cat_df).encode(
+            y=alt.Y("category:N", sort=order, title=None, axis=alt.Axis(labelLimit=0)),
+        )
+        bars = base.mark_bar(cornerRadiusEnd=4, color=THEME["accent"]).encode(
+            x=alt.X(
+                "expected:Q",
+                title="Expected units over 8 weeks",
+                scale=alt.Scale(domain=[0, max_expected * 1.18]),
+            ),
+            tooltip=[
+                alt.Tooltip("category:N", title="Category"),
+                alt.Tooltip("products:Q", title="Products"),
+                alt.Tooltip("expected:Q", title="Expected units", format=",.0f"),
+                alt.Tooltip("recommended:Q", title="Recommended buy", format=",.0f"),
+            ],
+        )
+        labels = base.mark_text(
+            align="left",
+            baseline="middle",
+            dx=6,
+            color=THEME["text"],
+            fontSize=12,
+        ).encode(
+            x="expected:Q",
+            text="Expected label:N",
+        )
+        cat_chart = _configure_chart(
+            alt.layer(bars, labels).properties(height=max(160, 40 * len(cat_df)))
         )
         st.altair_chart(cat_chart, width="stretch")
     else:
@@ -604,24 +610,35 @@ def _render_overview_tab(
         _render_accuracy(ctx, p50_reconciled)
 
 
-def _weekly_chart(result: dict) -> alt.LayerChart:
-    """Weekly expected units with the likely range, holiday weeks shaded and labelled."""
+def _weekly_chart(result: dict) -> alt.TopLevelMixin:
+    """Weekly expected units with the likely range, holiday weeks lightly shaded and labelled."""
     weeks = pd.DataFrame(result["weeks"])
     weeks["Week"] = weeks["week"].map(lambda n: f"Week {n}")
     weeks["Holiday"] = weeks["holidays"].map(lambda h: ", ".join(h))
+    weeks["HolidayShort"] = weeks["Holiday"].map(_short_holiday_label)
     order = list(weeks["Week"])
-    x = alt.X("Week:O", sort=order, title="Week after launch")
+    x = alt.X("Week:O", sort=order, title="Week after launch", axis=alt.Axis(labelAngle=0))
+    y_max = max(1.0, float(weeks["p90"].max()) * 1.18)
     layers = []
     hol = weeks[weeks["Holiday"] != ""]
     if not hol.empty:
         layers.append(
-            alt.Chart(hol).mark_rect(opacity=0.18, color="#f59e0b").encode(
+            alt.Chart(hol).mark_rect(opacity=0.10, color=THEME["warning"]).encode(
                 x=x, tooltip=[alt.Tooltip("Holiday:N", title="Holiday")]
             )
         )
         layers.append(
-            alt.Chart(hol).mark_text(baseline="top", dy=4, color="#f59e0b", fontWeight="bold").encode(
-                x=x, y=alt.value(0), text="Holiday:N"
+            alt.Chart(hol).mark_text(
+                baseline="top",
+                dy=6,
+                fontSize=11,
+                color=THEME["warning"],
+                fontWeight="bold",
+            ).encode(
+                x=x,
+                y=alt.value(6),
+                text="HolidayShort:N",
+                tooltip=[alt.Tooltip("Holiday:N", title="Holiday")],
             )
         )
     tooltip = [
@@ -631,16 +648,24 @@ def _weekly_chart(result: dict) -> alt.LayerChart:
         alt.Tooltip("p90:Q", title="High estimate", format=",.0f"),
     ]
     layers.append(
-        alt.Chart(weeks).mark_area(opacity=0.22, color="#3b82f6").encode(
-            x=x, y=alt.Y("p10:Q", title="Units"), y2="p90:Q", tooltip=tooltip
+        alt.Chart(weeks).mark_area(opacity=0.20, color=THEME["accent"]).encode(
+            x=x,
+            y=alt.Y(
+                "p10:Q",
+                title="Units",
+                axis=alt.Axis(tickCount=4),
+                scale=alt.Scale(domain=[0, y_max]),
+            ),
+            y2="p90:Q",
+            tooltip=tooltip,
         )
     )
     layers.append(
-        alt.Chart(weeks).mark_line(point=True, strokeWidth=2.5, color="#2563eb").encode(
+        alt.Chart(weeks).mark_line(point=True, strokeWidth=2.5, color=THEME["accent"]).encode(
             x=x, y="p50:Q", tooltip=tooltip
         )
     )
-    return alt.layer(*layers).properties(height=300)
+    return _configure_chart(alt.layer(*layers).properties(height=300))
 
 
 def _render_product_details_tab(
@@ -650,16 +675,43 @@ def _render_product_details_tab(
     ctx: dict[str, object],
     launch_dates: dict[str, str],
 ) -> None:
-    """Plain statements first, then the weekly chart; the technical breakdown behind a toggle."""
+    """Four plain summary blocks in a row, then the weekly chart; technical breakdown behind a toggle."""
     result = _sku_result(selected_sku, summary_df, ctx, launch_dates)
     text = explain.explain_text(result)
     st.subheader(names.get(selected_sku, selected_sku))
     if selected_sku in names:
         st.caption(f"SKU {selected_sku}")
-    ui_theme.statement_block(
-        "What to expect",
-        [text["headline"], text["range"], *text["reasons"], text["confidence"], text["buy"], text["holiday"]],
-    )
+
+    total = result["total"]
+    buy = result["buy"]
+    drivers = result.get("drivers") or []
+    conf = result["confidence"]
+    if drivers:
+        top_units = explain.round_units(float(drivers[0]["units"]))
+        why_big = f"{top_units:+,d} units"
+    else:
+        why_big = f"{conf['level']} confidence"
+
+    blocks = [
+        ("Forecast", f"{explain.format_units(total['p50'])} units", text["headline"], THEME["accent"]),
+        ("Likely range", f"{explain.format_units(total['p10'])} – {explain.format_units(total['p90'])}", text["range"], THEME["text"]),
+        ("Why", why_big, text["reasons"][0], THEME["text"]),
+        ("Buy", f"{explain.format_units(buy['qty'])} units", text["buy"], THEME["positive"]),
+    ]
+    cols = st.columns(4)
+    for col, (label, big_num, short_line, value_color) in zip(cols, blocks):
+        with col:
+            with st.container(border=True):
+                st.markdown(f"**{label}**")
+                st.markdown(
+                    f'<div style="font-size:1.55rem;font-weight:700;color:{value_color};margin:0.15rem 0 0.35rem 0;">{big_num}</div>',
+                    unsafe_allow_html=True,
+                )
+                st.markdown(short_line)
+
+    extra_notes = " ".join(s for s in (text["confidence"], text["holiday"]) if s)
+    if extra_notes:
+        st.caption(extra_notes)
 
     st.markdown("#### Week by week")
     st.altair_chart(_weekly_chart(result), width="stretch")
@@ -683,30 +735,93 @@ def _render_product_breakdown(selected_sku: str, summary_df: pd.DataFrame, ctx: 
         ]
         for idx in range(1, 6):
             parts.append({
-                "Part": f"#{idx}: {explain.plain_label(erow[f'driver_{idx}_name'])}",
+                "Part": explain.plain_label(erow[f"driver_{idx}_name"]),
                 "Units": float(erow[f"driver_{idx}_units"]),
             })
         parts.append({"Part": "All other factors", "Units": float(erow["other_drivers_units"])})
-        parts_df = pd.DataFrame(parts)
-        parts_df["Direction"] = np.where(parts_df["Units"] >= 0, "Adds", "Takes away")
-        st.altair_chart(
-            alt.Chart(parts_df)
-            .mark_bar(cornerRadiusEnd=3)
-            .encode(
-                x=alt.X("Units:Q", title="Units over 8 weeks"),
-                y=alt.Y("Part:N", sort=None, title=None),
-                color=alt.Color(
-                    "Direction:N",
-                    scale=alt.Scale(domain=["Adds", "Takes away"], range=["#10b981", "#ef4444"]),
-                    legend=None,
-                ),
-                tooltip=["Part", alt.Tooltip("Units:Q", format=",.0f")],
-            )
-            .properties(height=280),
-            width="stretch",
+        parts.sort(key=lambda r: abs(r["Units"]), reverse=True)
+
+        running = 0.0
+        wf_rows = []
+        for idx, part in enumerate(parts):
+            u = float(part["Units"])
+            start = running
+            end = running + u
+            running = end
+            wf_rows.append({
+                "Row": f"{idx:02d}",
+                "Part": part["Part"],
+                "Label": f"{part['Part']} ({u:+,.0f} units)",
+                "Units": u,
+                "lo": min(start, end),
+                "hi": max(start, end),
+                "Role": "Adds" if u >= 0 else "Takes away",
+                "ValueLabel": f"{u:+,.0f}",
+            })
+        wf_rows.append({
+            "Row": f"{len(wf_rows):02d}",
+            "Part": "Total expected units",
+            "Label": f"Total expected units ({running:,.0f} units)",
+            "Units": running,
+            "lo": min(0.0, running),
+            "hi": max(0.0, running),
+            "Role": "Total",
+            "ValueLabel": f"{running:,.0f}",
+        })
+        wf_df = pd.DataFrame(wf_rows)
+        row_order = wf_df["Row"].tolist()
+        x_min = min(0.0, float(wf_df["lo"].min()))
+        x_max = max(1.0, float(wf_df["hi"].max()))
+        x_span = x_max - x_min
+
+        wf_y = alt.Y("Row:O", sort=row_order, axis=None)
+        wf_x = alt.X(
+            "lo:Q",
+            title="Units over 8 weeks",
+            scale=alt.Scale(domain=[x_min - 0.02 * x_span, x_max + 0.16 * x_span]),
         )
+        wf_bars = alt.Chart(wf_df).mark_bar(size=14, cornerRadiusEnd=3).encode(
+            x=wf_x,
+            x2="hi:Q",
+            y=wf_y,
+            color=alt.Color(
+                "Role:N",
+                scale=alt.Scale(
+                    domain=["Adds", "Takes away", "Total"],
+                    range=[THEME["positive"], THEME["negative"], THEME["accent"]],
+                ),
+                legend=None,
+            ),
+            tooltip=["Part", alt.Tooltip("Units:Q", format=",.0f")],
+        )
+        wf_titles = alt.Chart(wf_df).mark_text(
+            align="left",
+            baseline="bottom",
+            dy=-10,
+            fontSize=12,
+            color=THEME["text"],
+        ).encode(
+            x=alt.value(2),
+            y=wf_y,
+            text="Part:N",
+        )
+        wf_vals = alt.Chart(wf_df).mark_text(
+            align="left",
+            baseline="middle",
+            dx=6,
+            fontSize=11,
+            color=THEME["muted"],
+        ).encode(
+            x="hi:Q",
+            y=wf_y,
+            text="ValueLabel:N",
+        )
+        wf_chart = _configure_chart(
+            alt.layer(wf_bars, wf_titles, wf_vals).properties(height=max(260, 48 * len(wf_df)))
+        )
+        st.altair_chart(wf_chart, width="stretch")
         st.caption(
-            f"The parts add up to {float(parts_df['Units'].sum()):,.0f} units, "
+            f"The parts add up to {running:,.0f} units, "
             f"the expected {float(erow['p50_total']):,.0f} units."
         )
     else:
@@ -720,18 +835,45 @@ def _render_product_breakdown(selected_sku: str, summary_df: pd.DataFrame, ctx: 
     elif "distance" in sku_meta.index and pd.notna(sku_meta["distance"]):
         comp_source = sku_meta
     if comp_source is not None:
-        comp_df = pd.DataFrame(
-            {"Signal": list(COMPONENT_NAMES.values()), "Score": [float(comp_source[c]) for c in COMPONENT_NAMES]}
+        comp_df = (
+            pd.DataFrame(
+                {"Signal": list(COMPONENT_NAMES.values()), "Score": [float(comp_source[c]) for c in COMPONENT_NAMES]}
+            )
+            .sort_values("Score", ascending=False)
+            .reset_index(drop=True)
+        )
+        comp_df["ScoreLabel"] = comp_df["Score"].map(lambda v: f"{float(v):.2f}")
+        sig_order = comp_df["Signal"].tolist()
+        u_y = alt.Y("Signal:O", sort=sig_order, axis=None)
+        u_bars = alt.Chart(comp_df).mark_bar(size=14, cornerRadiusEnd=4, color=THEME["warning"]).encode(
+            x=alt.X("Score:Q", scale=alt.Scale(domain=[0, 1.15]), title="Strength (0 to 1)"),
+            y=u_y,
+            tooltip=["Signal", alt.Tooltip("Score:Q", format=".2f")],
+        )
+        u_titles = alt.Chart(comp_df).mark_text(
+            align="left",
+            baseline="bottom",
+            dy=-10,
+            fontSize=12,
+            color=THEME["text"],
+        ).encode(
+            x=alt.value(2),
+            y=u_y,
+            text="Signal:N",
+        )
+        u_vals = alt.Chart(comp_df).mark_text(
+            align="left",
+            baseline="middle",
+            dx=6,
+            fontSize=11,
+            color=THEME["muted"],
+        ).encode(
+            x="Score:Q",
+            y=u_y,
+            text="ScoreLabel:N",
         )
         st.altair_chart(
-            alt.Chart(comp_df)
-            .mark_bar(cornerRadiusEnd=4, color="#f59e0b")
-            .encode(
-                x=alt.X("Score:Q", scale=alt.Scale(domain=[0, 1]), title="Strength (0 to 1)"),
-                y=alt.Y("Signal:N", sort=None, title=None),
-                tooltip=["Signal", alt.Tooltip("Score:Q", format=".2f")],
-            )
-            .properties(height=180),
+            _configure_chart(alt.layer(u_bars, u_titles, u_vals).properties(height=max(200, 50 * len(comp_df)))),
             width="stretch",
         )
     else:
@@ -742,14 +884,14 @@ def _render_product_breakdown(selected_sku: str, summary_df: pd.DataFrame, ctx: 
 
     weeks_view = pd.DataFrame(result["weeks"])[["week", "p10", "p50", "p90"]]
     st.dataframe(
-        weeks_view,
+        _style_table(weeks_view),
         width="stretch",
         hide_index=True,
         column_config={
             "week": st.column_config.NumberColumn("Week", format="%d"),
-            "p10": st.column_config.NumberColumn("Low estimate", format="%,.0f"),
-            "p50": st.column_config.NumberColumn("Expected units", format="%,.0f"),
-            "p90": st.column_config.NumberColumn("High estimate", format="%,.0f"),
+            "p10": st.column_config.NumberColumn("Low estimate (units)", format="%,.0f"),
+            "p50": st.column_config.NumberColumn("Expected (units)", format="%,.0f"),
+            "p90": st.column_config.NumberColumn("High estimate (units)", format="%,.0f"),
         },
     )
 
@@ -773,7 +915,7 @@ def _render_buy_plan_tab(
     st.subheader(names.get(selected_sku, selected_sku))
     ui_theme.statement_block("Buy plan", [text["buy"]])
     ui_theme.metric_row([
-        {"label": "Recommended buy for this product", "value": f"{recommended:,} units"},
+        {"label": "Recommended buy for this product", "value": f"{explain.format_units(recommended)} units"},
         {"label": "Expected units for this product", "value": f"{p50_val:,.0f} units"},
         {"label": "Extra cover added", "value": "Yes" if bool(sku_row["is_low_conf"]) else "No"},
     ])
@@ -879,19 +1021,21 @@ def _render_accuracy(ctx: dict[str, object], p50_reconciled: bool) -> None:
             {"label": "Cost Reduction", "value": f"{bc - mc:,.0f}"},
         ])
         st.altair_chart(
-            alt.Chart(pd.DataFrame({"Model": ["Organisers' baseline", "Our model"], "Cost": [bc, mc]}))
-            .mark_bar(cornerRadiusEnd=6)
-            .encode(
-                x=alt.X("Model:N", title=None),
-                y=alt.Y("Cost:Q", title="Total stock cost on the 107 held-back products"),
-                color=alt.Color(
-                    "Model:N",
-                    scale=alt.Scale(domain=["Organisers' baseline", "Our model"], range=["#64748b", "#10b981"]),
-                    legend=None,
-                ),
-                tooltip=["Model", alt.Tooltip("Cost:Q", format=",.0f")],
-            )
-            .properties(height=240),
+            _configure_chart(
+                alt.Chart(pd.DataFrame({"Model": ["Organisers' baseline", "Our model"], "Cost": [bc, mc]}))
+                .mark_bar(cornerRadiusEnd=6)
+                .encode(
+                    x=alt.X("Model:N", title=None, axis=alt.Axis(labelAngle=0)),
+                    y=alt.Y("Cost:Q", title="Total stock cost on the 107 held-back products", axis=alt.Axis(tickCount=4)),
+                    color=alt.Color(
+                        "Model:N",
+                        scale=alt.Scale(domain=["Organisers' baseline", "Our model"], range=[THEME["muted"], THEME["accent"]]),
+                        legend=None,
+                    ),
+                    tooltip=["Model", alt.Tooltip("Cost:Q", format=",.0f")],
+                )
+                .properties(height=240)
+            ),
             width="stretch",
         )
     else:
@@ -913,7 +1057,7 @@ def _render_accuracy(ctx: dict[str, object], p50_reconciled: bool) -> None:
 
 def main() -> None:
     """Render the New SKU Launch Demand Forecast dashboard."""
-    st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
+    ui_theme.apply_theme()
     st.title("New SKU Launch Demand Forecast")
     st.caption("How many units each new product will sell in its first 8 weeks, and how many to buy")
 

@@ -373,7 +373,7 @@ def render_new_product_tab() -> None:
     p_max = max(1, int(price_info["max"]))
     default_price = max(1, int(round(0.5 * (p_typ_low + p_typ_high))))
 
-    col_price, col_band, col_date = st.columns(3)
+    col_price, col_date = st.columns(2)
     with col_price:
         price_inr = st.number_input(
             "Price (INR)",
@@ -383,12 +383,8 @@ def render_new_product_tab() -> None:
             help=f"Typical {_display_label(sub_category)} range: INR {p_typ_low:,} – {p_typ_high:,} (past range: {p_min:,} – {p_max:,}).",
             key=f"new_prod_price_{sub_category}",
         )
-    auto_band = catalog.price_band_for(sub_category, float(price_inr))
-    with col_band:
-        if ui_theme is not None:
-            ui_theme.card("Price band", _display_label(auto_band), f"Auto-assigned for {_display_label(sub_category)}")
-        else:
-            st.text_input("Price band", value=_display_label(auto_band), disabled=True, key="new_prod_price_band")
+        auto_band = catalog.price_band_for(sub_category, float(price_inr))
+        st.caption(f"Price band: {_display_label(auto_band)} (auto-assigned for {_display_label(sub_category)})")
 
     default_launch = dt.date(2026, 7, 6)
     default_date_idx = mondays.index(default_launch) if default_launch in mondays else len(mondays) - 1
