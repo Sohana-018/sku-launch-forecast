@@ -196,15 +196,23 @@ def test_predict_one_drivers_are_real_and_match_explanations():
 # ---------------------------------------------------------------------------
 LIFTS_OVERALL = {"diwali_week_flag": 1.30, "festive_sale_flag": 1.20, "wedding_season_flag": 1.10,
                  "eoss_sale_flag": 0.90, "has_national_holiday": 1.05}
+FLAG_LABELS = {"diwali_week_flag": "Diwali", "festive_sale_flag": "Festive sale",
+               "wedding_season_flag": "Wedding season", "eoss_sale_flag": "End-of-season sale",
+               "has_national_holiday": "National holiday"}
 LIFTS_KURTAS = {"festive_sale_flag": 1.50, "wedding_season_flag": 1.15, "eoss_sale_flag": 0.80,
                 "has_national_holiday": float("nan")}  # no kurtas row for diwali_week_flag
 # Weeks of PRODUCT (launch 2026-07-06): week 1 Diwali only, week 2 festive + wedding,
-# week 3 end-of-season sale (lift < 1), week 4 national holiday (kurtas lift is NaN), rest none.
+# week 3 end-of-season sale (lift < 1), week 4 national holiday (kurtas lift is NaN), week 5
+# festive sale with no calendar name, week 6 Diwali + festive sale, week 7 festive + wedding with
+# the festive name already in the calendar, week 8 none.
 FAKE_WEEK_FLAGS = {
     "2026-07-06": ({"diwali_week_flag": 1}, ["Diwali"]),
     "2026-07-13": ({"festive_sale_flag": 1, "wedding_season_flag": 1}, ["Festive Sale"]),
     "2026-07-20": ({"eoss_sale_flag": 1}, []),
     "2026-07-27": ({"has_national_holiday": 1}, ["Test Day"]),
+    "2026-08-03": ({"festive_sale_flag": 1}, []),
+    "2026-08-10": ({"diwali_week_flag": 1, "festive_sale_flag": 1}, ["Diwali"]),
+    "2026-08-17": ({"festive_sale_flag": 1, "wedding_season_flag": 1}, ["Festive sale"]),
 }
 
 
@@ -222,7 +230,8 @@ def fake_holidays(monkeypatch):
 
     def lift_table():
         calls["lift_table"] += 1
-        return pd.DataFrame({"flag": list(LIFTS_OVERALL), "label": list(LIFTS_OVERALL), "lift": list(LIFTS_OVERALL.values())})
+        return pd.DataFrame({"flag": list(LIFTS_OVERALL), "label": [FLAG_LABELS[f] for f in LIFTS_OVERALL],
+                             "lift": list(LIFTS_OVERALL.values())})
 
     def lift_by_subcategory(flag):
         calls["lift_by_subcategory"] += 1
@@ -275,7 +284,7 @@ def test_predict_one_holiday_units_from_average_lift(fake_holidays):
     assert weeks[1]["holiday_units"] == round(weeks[1]["p50"] * (1.50 - 1.0), 1)  # largest, kurtas
     assert weeks[2]["holiday_units"] == 0.0  # lift < 1
     assert weeks[3]["holiday_units"] == round(weeks[3]["p50"] * (1.05 - 1.0), 1)  # NaN sub lift -> overall
-    assert all(w["holiday_units"] == 0.0 for w in weeks[4:])
+    assert weeks[7]["holiday_units"] == 0.0 and weeks[7]["holidays"] == []
 
 
 def test_predict_one_survives_lift_table_raising(fake_holidays, monkeypatch):
@@ -314,3 +323,49 @@ def test_lift_table_is_loaded_once_across_predict_one_calls(fake_holidays):
     predict.predict_one({**PRODUCT, "launch_date": "2026-07-13", "launch_month": 7})
     assert fake_holidays["lift_table"] == 1
     assert fake_holidays["lift_by_subcategory"] <= len(LIFTS_OVERALL)  # each flag at most once
+
+
+# ---------------------------------------------------------------------------
+# Holiday weeks are labelled by flag when the calendar has no name for them
+# ---------------------------------------------------------------------------
+def test_holiday_effect_labels_flags_with_a_lift_above_one(fake_holidays):
+    assert predict._holiday_effect(400.0, {"festive_sale_flag": 1}, "kurtas") == (200.0, ["Festive sale"])
+    units, labels = predict._holiday_effect(400.0, {"diwali_week_flag": 1, "festive_sale_flag": 1}, "kurtas")
+    assert units == 200.0 and labels == ["Diwali", "Festive sale"]
+    assert predict._holiday_effect(400.0, {"eoss_sale_flag": 1}, "kurtas") == (0.0, [])  # lift < 1
+    assert predict._holiday_effect(400.0, {}, "kurtas") == (0.0, [])
+
+
+def test_week_holiday_names_keeps_calendar_names_first_and_never_duplicates():
+    assert predict._week_holiday_names([], ["Festive sale"]) == ["Festive sale"]
+    assert predict._week_holiday_names(["Diwali"], ["Diwali", "Festive sale"]) == ["Diwali", "Festive sale"]
+    assert predict._week_holiday_names(["Festive Sale"], ["Festive sale"]) == ["Festive Sale"]
+    assert predict._week_holiday_names(["Diwali (Deepavali)", "Bhai Dooj"], ["Diwali"]) == [
+        "Diwali (Deepavali)", "Bhai Dooj",
+    ]
+    assert predict._week_holiday_names(["Test Day"], []) == ["Test Day"]
+
+
+def test_predict_one_labels_holiday_weeks_by_flag(fake_holidays):
+    resolve_pack_or_skip()
+    weeks = predict.predict_one(PRODUCT)["weeks"]
+    holidays = [w["holidays"] for w in weeks]
+    assert holidays[4] == ["Festive sale"]  # festive sale only, no calendar name
+    assert holidays[5] == ["Diwali", "Festive sale"]  # Diwali not added twice
+    assert holidays[2] == [] and weeks[2]["holiday_units"] == 0.0  # only a lift < 1: no label
+    assert holidays[6] == ["Festive sale", "Wedding season"]  # calendar name kept, no duplicate
+    assert holidays[1] == ["Festive Sale", "Wedding season"]
+    assert holidays[3] == ["Test Day", "National holiday"]  # calendar names first
+    assert holidays[0] == ["Diwali"]
+    for names in holidays:
+        assert len(names) == len({n.lower() for n in names})
+
+
+def test_predict_one_keeps_calendar_names_when_lift_table_fails(fake_holidays, monkeypatch):
+    resolve_pack_or_skip()
+    import holiday_effects
+
+    monkeypatch.setattr(holiday_effects, "lift_table", lambda: (_ for _ in ()).throw(OSError("no lifts")))
+    weeks = predict.predict_one(PRODUCT)["weeks"]
+    expected = [FAKE_WEEK_FLAGS.get(w["week_start"], ({}, []))[1] for w in weeks]
+    assert [w["holidays"] for w in weeks] == expected
