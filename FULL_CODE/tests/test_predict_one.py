@@ -9,6 +9,8 @@ import sys
 
 import pytest
 
+import pandas as pd
+
 import data as data_mod
 import predict
 import run as run_mod
@@ -138,3 +140,48 @@ def test_importing_predict_does_not_load_bundle():
 
 def test_run_and_data_resolve_the_same_folder():
     assert run_mod.resolve_data_dir() == data_mod.resolve_data_dir()
+
+
+SUBMISSION_PATH = CODE_ROOT.parent / "submission" / "R4_predictions.csv"
+BUY_PATH = CODE_ROOT / "buy.csv"
+GATE1_TOL = 1.0  # units; do not loosen
+
+
+def gate1_differences() -> dict[str, float]:
+    """predict_one() on every row of new_skus.csv vs the frozen batch outputs (read only):
+    max |difference| of weekly national p10/p50/p90 against submission/R4_predictions.csv and of
+    buy.qty against buy.csv, plus the counts compared."""
+    new_skus = pd.read_csv(data_mod.resolve_data_dir() / "new_skus.csv")
+    sub = pd.read_csv(SUBMISSION_PATH, dtype={"sku_id": str}).set_index(["sku_id", "week_number"]).sort_index()
+    buy = pd.read_csv(BUY_PATH, dtype={"sku_id": str}).set_index("sku_id")
+    worst = {"p10": 0.0, "p50": 0.0, "p90": 0.0, "buy": 0.0}
+    for record in new_skus.to_dict("records"):
+        result = predict.predict_one(record)
+        sku = result["product"]["sku_id"]
+        assert sku == record["sku_id"]
+        for w in result["weeks"]:
+            expected = sub.loc[(sku, w["week"])]
+            for q in ("p10", "p50", "p90"):
+                worst[q] = max(worst[q], abs(w[q] - float(expected[q])))
+        worst["buy"] = max(worst["buy"], abs(result["buy"]["qty"] - int(buy.loc[sku, "buy_qty"])))
+    worst["n_skus"] = float(len(new_skus))
+    worst["n_weeks"] = float(len(sub))
+    return worst
+
+
+def test_gate1_predict_one_matches_batch_for_all_150_skus():
+    worst = gate1_differences()
+    assert worst["n_skus"] == 150 and worst["n_weeks"] == 150 * 8
+    for key in ("p10", "p50", "p90", "buy"):
+        assert worst[key] <= GATE1_TOL, (key, worst[key])
+
+
+def test_predict_one_drivers_are_labelled_placeholders_while_driver_units_is_a_stub():
+    result = predict.predict_one(PRODUCT)
+    drivers = result["drivers"]
+    assert len(drivers) == 5
+    import explain
+
+    stub = explain.driver_units(None, None)
+    if stub.equals(explain.driver_units(None, pd.DataFrame())):  # still the Phase 0 stub
+        assert all(d["label"].startswith("placeholder:") for d in drivers)
