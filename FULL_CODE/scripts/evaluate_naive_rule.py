@@ -1,4 +1,4 @@
-"""Evaluate uncertainty.naive_order() against the team's critical-ratio buy on the 107 dev holdout SKUs."""
+"""Evaluate uncertainty.naive_order() against the shipped buy.csv rule (predict._buy) on the 107 dev SKUs."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ if str(CODE_ROOT) not in sys.path:
 import compare_models  # noqa: E402
 from config import CO, CU, HORIZON  # noqa: E402
 import data as data_mod  # noqa: E402
-import decision  # noqa: E402
+import predict  # noqa: E402
 import uncertainty  # noqa: E402
 
 DEFAULT_DEV_PREDS = CODE_ROOT / "artifacts" / "R4_dev_predictions.csv"
@@ -24,56 +24,80 @@ DEFAULT_OUTPUT_JSON = CODE_ROOT / "artifacts" / "naive_rule_dev.json"
 
 
 def _eval_split(ordered: np.ndarray, actual: np.ndarray) -> dict[str, float]:
-    """Compute stockout units, leftover units, and newsvendor cost at CU and CO."""
+    """Compute stockout units, leftover units, and newsvendor cost split at CU and CO."""
     stockout = float(np.maximum(actual - ordered, 0.0).sum())
     leftover = float(np.maximum(ordered - actual, 0.0).sum())
+    stockout_cost = float(CU * stockout)
+    leftover_cost = float(CO * leftover)
     return {
         "total_ordered_units": float(ordered.sum()),
         "stockout_units": stockout,
         "leftover_units": leftover,
-        "total_cost_inr": float(CU * stockout + CO * leftover),
+        "stockout_cost_inr": stockout_cost,
+        "leftover_cost_inr": leftover_cost,
+        "total_cost_inr": float(stockout_cost + leftover_cost),
     }
 
 
-def main() -> int:
-    data_dir = data_mod.resolve_data_dir()
-    history_df = pd.read_csv(data_dir / "sku_attributes_history.csv", dtype={"sku_id": str})
-    history_df["sku_id"] = history_df["sku_id"].astype(str).str.strip()
-    history_df["launch_dt"] = pd.to_datetime(history_df["launch_date"])
+def evaluate_comparison(
+    history_df: pd.DataFrame,
+    sales_df: pd.DataFrame,
+    truth_df: pd.DataFrame,
+    dev_preds: pd.DataFrame,
+    buy_ratios: dict,
+) -> dict:
+    """Compare the shipped predict._buy() rule against strict pre-launch uncertainty.naive_order()."""
+    hist = history_df.copy()
+    hist["sku_id"] = hist["sku_id"].astype(str).str.strip()
+    hist["launch_dt"] = pd.to_datetime(hist["launch_date"])
 
-    sales_df = pd.read_csv(data_dir / "weekly_sales_history.csv", dtype={"sku_id": str})
-    sales_df["sku_id"] = sales_df["sku_id"].astype(str).str.strip()
-    sales_df["ws_dt"] = pd.to_datetime(sales_df["week_start"])
+    sales = sales_df.copy()
+    sales["sku_id"] = sales["sku_id"].astype(str).str.strip()
+    sales["ws_dt"] = pd.to_datetime(sales["week_start"])
 
-    truth_df = compare_models.load_truth(data_dir / "dev_truth.csv")
-    dev_preds = pd.read_csv(DEFAULT_DEV_PREDS, dtype={"sku_id": str})
-    dev_preds["sku_id"] = dev_preds["sku_id"].astype(str).str.strip()
+    truth = truth_df.copy()
+    truth["sku_id"] = truth["sku_id"].astype(str).str.strip()
 
-    dev_ids = sorted(truth_df["sku_id"].unique())
-    if set(dev_preds["sku_id"].unique()) != set(dev_ids):
+    preds = dev_preds.copy()
+    preds["sku_id"] = preds["sku_id"].astype(str).str.strip()
+
+    dev_ids = sorted(truth["sku_id"].unique())
+    if set(preds["sku_id"].unique()) != set(dev_ids):
         raise ValueError("Dev predictions SKU set does not match dev_truth.csv")
 
     truth_wk = (
-        truth_df.groupby(["sku_id", "week_number"], as_index=False)["actual_units"]
+        truth.groupby(["sku_id", "week_number"], as_index=False)["actual_units"]
         .sum()
         .sort_values(["sku_id", "week_number"])
         .reset_index(drop=True)
     )
-    preds_sorted = dev_preds.sort_values(["sku_id", "week_number"]).reset_index(drop=True)
-    preds_sorted["cr_week_buy"] = decision.buy_from_band(preds_sorted["p10"], preds_sorted["p90"])
+    preds_sorted = preds.sort_values(["sku_id", "week_number"]).reset_index(drop=True)
+    p50_by_sku = preds_sorted.groupby("sku_id")["p50"].sum()
+    low_by_sku = preds_sorted.groupby("sku_id")["is_low_conf"].first().astype(bool)
 
     actual_sku = truth_wk.groupby("sku_id")["actual_units"].sum().reindex(dev_ids).to_numpy(dtype=float)
-    cr_sku = preds_sorted.groupby("sku_id")["cr_week_buy"].sum().reindex(dev_ids).to_numpy(dtype=float)
+    team_8wk = np.array(
+        [
+            float(
+                predict._buy(
+                    float(p50_by_sku[sid]),
+                    bool(low_by_sku[sid]),
+                    buy_ratios,
+                )["qty"]
+            )
+            for sid in dev_ids
+        ],
+        dtype=float,
+    )
 
-    dev_attrs = history_df[history_df["sku_id"].isin(dev_ids)].set_index("sku_id").loc[dev_ids]
+    dev_attrs = hist[hist["sku_id"].isin(dev_ids)].set_index("sku_id").loc[dev_ids]
 
     naive_8wk = np.zeros(len(dev_ids), dtype=float)
-    naive_per_week = np.zeros(len(dev_ids), dtype=float)
     for i, (_, row) in enumerate(dev_attrs.iterrows()):
         launch_dt = row["launch_dt"]
         # Strict pre-launch cutoff (no hindsight): only SKUs and weekly sales strictly before launch_date
-        hist_prior = history_df[history_df["launch_dt"] < launch_dt]
-        sales_prior = sales_df[sales_df["ws_dt"] < launch_dt]
+        hist_prior = hist[hist["launch_dt"] < launch_dt]
+        sales_prior = sales[sales["ws_dt"] < launch_dt]
         order_8wk = float(
             uncertainty.naive_order(
                 str(row["category"]),
@@ -83,75 +107,89 @@ def main() -> int:
             )
         )
         per_wk = order_8wk / float(HORIZON)
-        naive_per_week[i] = per_wk
         naive_8wk[i] = per_wk * float(HORIZON)
 
-    cr_stats_sku = _eval_split(cr_sku, actual_sku)
+    team_stats_sku = _eval_split(team_8wk, actual_sku)
     naive_stats_sku = _eval_split(naive_8wk, actual_sku)
 
-    cr_stats_wk = _eval_split(
-        preds_sorted["cr_week_buy"].to_numpy(dtype=float),
-        truth_wk["actual_units"].to_numpy(dtype=float),
+    pct_diff_vs_team = (
+        100.0
+        * (naive_stats_sku["total_ordered_units"] - team_stats_sku["total_ordered_units"])
+        / team_stats_sku["total_ordered_units"]
     )
-    naive_stats_wk = _eval_split(
-        np.repeat(naive_per_week, HORIZON),
-        truth_wk["actual_units"].to_numpy(dtype=float),
-    )
+    excess_over_team = np.maximum(naive_8wk - team_8wk, 0.0)
+    excess_leftover = np.where(naive_8wk > actual_sku, excess_over_team, 0.0)
 
-    pct_overbuy_vs_cr = 100.0 * (naive_stats_sku["total_ordered_units"] - cr_stats_sku["total_ordered_units"]) / cr_stats_sku["total_ordered_units"]
-    excess_over_cr = np.maximum(naive_8wk - cr_sku, 0.0)
-    excess_leftover = np.where(naive_8wk > actual_sku, excess_over_cr, 0.0)
-
-    direction = "more" if pct_overbuy_vs_cr >= 0 else "fewer"
+    direction = "more" if pct_diff_vs_team >= 0 else "fewer"
     slide_sentence = (
-        f"A flat per-week rule would have ordered {abs(pct_overbuy_vs_cr):.1f}% {direction} units "
-        f"than the critical-ratio buy ({naive_stats_sku['total_ordered_units']:,.0f} vs "
-        f"{cr_stats_sku['total_ordered_units']:,.0f} total), with "
+        f"A flat per-week rule would have ordered {abs(pct_diff_vs_team):.1f}% {direction} units "
+        f"than the shipped buy rule ({naive_stats_sku['total_ordered_units']:,.0f} vs "
+        f"{team_stats_sku['total_ordered_units']:,.0f} total), with "
         f"{naive_stats_sku['leftover_units']:,.0f} units left over and "
         f"{naive_stats_sku['stockout_units']:,.0f} units stocked out "
-        f"(costing INR {naive_stats_sku['total_cost_inr'] - cr_stats_sku['total_cost_inr']:+,.0f})."
+        f"(vs {team_stats_sku['leftover_units']:,.0f} left over and "
+        f"{team_stats_sku['stockout_units']:,.0f} stocked out for the shipped rule; "
+        f"cost difference INR {naive_stats_sku['total_cost_inr'] - team_stats_sku['total_cost_inr']:+,.0f})."
     )
 
-    report = {
-        "scope": "dev_holdout_107_skus_strict_pre_launch",
+    ref = buy_ratios["reference"]
+    return {
+        "scope": "dev_holdout_strict_pre_launch",
+        "team_buy_rule": "predict._buy(round(ratio_used * p50_total))",
         "note": (
-            "uncertainty.naive_order() returns an 8-week average total per (category, price_band); "
-            "the flat per-week rate is naive_order() / 8, so per-week * 8 equals naive_order(). "
-            "Because CU=200 > CO=80 gives critical_ratio=200/280 (~0.714), the team CR rule intentionally "
-            "orders above the mean (370,545 vs 288,824 naive) to avoid expensive stockouts."
+            "Team side uses the shipped buy.csv rule (predict._buy: round(ratio_used * p50_total) "
+            "from artifacts/buy_ratios.joblib); naive side uses uncertainty.naive_order() with strict "
+            "pre-launch history cutoff."
         ),
         "n_dev_skus": len(dev_ids),
         "horizon_weeks": HORIZON,
         "cu": CU,
         "co": CO,
-        "critical_ratio": float(decision.CRITICAL_RATIO),
+        "global_ratio": float(ref["global_quantile"]),
+        "low_conf_ratio": float(ref["low_conf_quantile"]),
         "actual_total_units": float(actual_sku.sum()),
-        "team_critical_ratio_buy_8wk": cr_stats_sku,
+        "team_shipped_buy_8wk": team_stats_sku,
         "naive_per_week_times_8": naive_stats_sku,
-        "weekly_level_comparison": {
-            "team_critical_ratio_buy": cr_stats_wk,
-            "naive_flat_per_week": naive_stats_wk,
-        },
-        "pct_more_units_than_cr": float(pct_overbuy_vs_cr),
+        "pct_diff_naive_vs_team": float(pct_diff_vs_team),
         "pct_more_units_than_actual": float(
             100.0 * (naive_stats_sku["total_ordered_units"] - actual_sku.sum()) / actual_sku.sum()
         ),
-        "skus_where_naive_exceeds_cr": int((naive_8wk > cr_sku).sum()),
-        "excess_units_where_naive_exceeds_cr": float(excess_over_cr.sum()),
-        "leftover_from_excess_over_cr": float(excess_leftover.sum()),
+        "skus_where_naive_exceeds_team": int((naive_8wk > team_8wk).sum()),
+        "excess_units_where_naive_exceeds_team": float(excess_over_team.sum()),
+        "leftover_from_excess_over_team": float(excess_leftover.sum()),
         "slide_sentence": slide_sentence,
     }
 
+
+def main() -> int:
+    data_dir = data_mod.resolve_data_dir()
+    history_df = pd.read_csv(data_dir / "sku_attributes_history.csv", dtype={"sku_id": str})
+    sales_df = pd.read_csv(data_dir / "weekly_sales_history.csv", dtype={"sku_id": str})
+    truth_df = compare_models.load_truth(data_dir / "dev_truth.csv")
+    dev_preds = pd.read_csv(DEFAULT_DEV_PREDS, dtype={"sku_id": str})
+    buy_ratios = predict.load_buy_ratios()
+
+    report = evaluate_comparison(history_df, sales_df, truth_df, dev_preds, buy_ratios)
+    team_stats_sku = report["team_shipped_buy_8wk"]
+    naive_stats_sku = report["naive_per_week_times_8"]
+    pct_diff_vs_team = report["pct_diff_naive_vs_team"]
+
     DEFAULT_OUTPUT_JSON.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print(f"Team critical-ratio buy total : {cr_stats_sku['total_ordered_units']:,.0f} units "
-          f"(stockout={cr_stats_sku['stockout_units']:,.0f}, leftover={cr_stats_sku['leftover_units']:,.0f}, "
-          f"cost=INR {cr_stats_sku['total_cost_inr']:,.0f})")
-    print(f"Naive rule (per-week * 8) tot : {naive_stats_sku['total_ordered_units']:,.0f} units "
-          f"(stockout={naive_stats_sku['stockout_units']:,.0f}, leftover={naive_stats_sku['leftover_units']:,.0f}, "
-          f"cost=INR {naive_stats_sku['total_cost_inr']:,.0f})")
-    print(f"Overbuy vs CR (%)             : {pct_overbuy_vs_cr:+.2f}%")
+    print(
+        f"Team shipped buy total        : {team_stats_sku['total_ordered_units']:,.0f} units "
+        f"(stockout={team_stats_sku['stockout_units']:,.0f} [INR {team_stats_sku['stockout_cost_inr']:,.0f}], "
+        f"leftover={team_stats_sku['leftover_units']:,.0f} [INR {team_stats_sku['leftover_cost_inr']:,.0f}], "
+        f"cost=INR {team_stats_sku['total_cost_inr']:,.0f})"
+    )
+    print(
+        f"Naive rule (per-week * 8) tot : {naive_stats_sku['total_ordered_units']:,.0f} units "
+        f"(stockout={naive_stats_sku['stockout_units']:,.0f} [INR {naive_stats_sku['stockout_cost_inr']:,.0f}], "
+        f"leftover={naive_stats_sku['leftover_units']:,.0f} [INR {naive_stats_sku['leftover_cost_inr']:,.0f}], "
+        f"cost=INR {naive_stats_sku['total_cost_inr']:,.0f})"
+    )
+    print(f"Naive vs team rule (%)        : {pct_diff_vs_team:+.2f}%")
     print(f"Wrote {DEFAULT_OUTPUT_JSON}")
-    print(f"Slide sentence: {slide_sentence}")
+    print(f"Slide sentence: {report['slide_sentence']}")
     return 0
 
 

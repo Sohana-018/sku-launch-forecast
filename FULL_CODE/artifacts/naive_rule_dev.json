@@ -1,42 +1,34 @@
 {
-  "scope": "dev_holdout_107_skus_strict_pre_launch",
-  "note": "uncertainty.naive_order() returns an 8-week average total per (category, price_band); the flat per-week rate is naive_order() / 8, so per-week * 8 equals naive_order(). Because CU=200 > CO=80 gives critical_ratio=200/280 (~0.714), the team CR rule intentionally orders above the mean (370,545 vs 288,824 naive) to avoid expensive stockouts.",
+  "scope": "dev_holdout_strict_pre_launch",
+  "team_buy_rule": "predict._buy(round(ratio_used * p50_total))",
+  "note": "Team side uses the shipped buy.csv rule (predict._buy: round(ratio_used * p50_total) from artifacts/buy_ratios.joblib); naive side uses uncertainty.naive_order() with strict pre-launch history cutoff.",
   "n_dev_skus": 107,
   "horizon_weeks": 8,
   "cu": 200,
   "co": 80,
-  "critical_ratio": 0.7142857142857143,
+  "global_ratio": 1.2338363223331008,
+  "low_conf_ratio": 1.2348995554821627,
   "actual_total_units": 287221.0,
-  "team_critical_ratio_buy_8wk": {
-    "total_ordered_units": 370545.0,
-    "stockout_units": 29428.0,
-    "leftover_units": 112752.0,
-    "total_cost_inr": 14905760.0
+  "team_shipped_buy_8wk": {
+    "total_ordered_units": 296678.0,
+    "stockout_units": 46764.0,
+    "leftover_units": 56221.0,
+    "stockout_cost_inr": 9352800.0,
+    "leftover_cost_inr": 4497680.0,
+    "total_cost_inr": 13850480.0
   },
   "naive_per_week_times_8": {
     "total_ordered_units": 288824.0863790462,
     "stockout_units": 74441.39312574799,
     "leftover_units": 76044.47950479416,
+    "stockout_cost_inr": 14888278.625149596,
+    "leftover_cost_inr": 6083558.360383533,
     "total_cost_inr": 20971836.98553313
   },
-  "weekly_level_comparison": {
-    "team_critical_ratio_buy": {
-      "total_ordered_units": 370545.0,
-      "stockout_units": 36154.0,
-      "leftover_units": 119478.0,
-      "total_cost_inr": 16789040.0
-    },
-    "naive_flat_per_week": {
-      "total_ordered_units": 288824.0863790462,
-      "stockout_units": 84564.60297546146,
-      "leftover_units": 86167.68935450763,
-      "total_cost_inr": 23806335.743452903
-    }
-  },
-  "pct_more_units_than_cr": -22.054248099678528,
+  "pct_diff_naive_vs_team": -2.6472854815502993,
   "pct_more_units_than_actual": 0.5581368977359603,
-  "skus_where_naive_exceeds_cr": 32,
-  "excess_units_where_naive_exceeds_cr": 30913.520624986326,
-  "leftover_from_excess_over_cr": 29512.26630336308,
-  "slide_sentence": "A flat per-week rule would have ordered 22.1% fewer units than the critical-ratio buy (288,824 vs 370,545 total), with 76,044 units left over and 74,441 units stocked out (costing INR +6,066,077)."
+  "skus_where_naive_exceeds_team": 44,
+  "excess_units_where_naive_exceeds_team": 46928.417879412715,
+  "leftover_from_excess_over_team": 44012.75878297165,
+  "slide_sentence": "A flat per-week rule would have ordered 2.6% fewer units than the shipped buy rule (288,824 vs 296,678 total), with 76,044 units left over and 74,441 units stocked out (vs 56,221 left over and 46,764 stocked out for the shipped rule; cost difference INR +7,121,357)."
 }
