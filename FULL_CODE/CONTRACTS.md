@@ -187,7 +187,7 @@ One new product is a `dict` with the same keys as a row of `new_skus.csv`:
 | `launch_window()` | `catalog.py`, A | `(first_monday, last_monday)` as `datetime.date`; all 8 weeks fit in the calendar |
 | `validate_product(product)` | `catalog.py`, A | `(clean_product: dict, warnings: list[str])`; raises `ValueError` only for missing required keys |
 | `week_flags(week_start)` | `holiday_effects.py`, A | `{"flags": {flag_name: 0 or 1}, "holidays": [plain names]}` |
-| `lift_table()` | `holiday_effects.py`, A | DataFrame: `flag`, `label`, `weeks_seen`, `lift` (1.28 = +28%) |
+| `lift_table()` | `holiday_effects.py`, A | DataFrame: `flag`, `label`, `lift`, `min_lift`, `max_lift`, `n_subcategories`, `n_flagged_weeks` (1.36 = +36%) |
 | `lift_by_subcategory(flag)` | `holiday_effects.py`, A | DataFrame: `sub_category`, `lift` |
 | `render_holiday_tab()` | `ui_holidays.py`, A | Draws the Holiday impact tab; returns `None` |
 | `neighbours_for(product_row, bundle)` | `similarity.py`, B | list of 5 dicts: `sku_id`, `sku_name`, `distance`, `units_8wk` |

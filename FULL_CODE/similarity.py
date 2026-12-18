@@ -388,7 +388,11 @@ def _load_sku_names_map(attrs_df: pd.DataFrame | None = None) -> dict[str, str]:
     cache_key = str(data_dir)
     if cache_key not in _SKU_NAMES_CACHE:
         hist_path = data_dir / "sku_attributes_history.csv"
-        raw = pd.read_csv(hist_path, usecols=["sku_id", "sku_name"], dtype={"sku_id": str})
+        try:
+            raw = pd.read_csv(hist_path, usecols=["sku_id", "sku_name"], dtype={"sku_id": str})
+        except (FileNotFoundError, ValueError, KeyError, pd.errors.ParserError, OSError):
+            # history missing, unreadable or without sku_id/sku_name: callers show SKU IDs as names
+            return names
         _SKU_NAMES_CACHE[cache_key] = {
             str(sid).strip(): (str(sname).strip() if pd.notna(sname) and str(sname).strip() else str(sid).strip())
             for sid, sname in zip(raw["sku_id"], raw["sku_name"])

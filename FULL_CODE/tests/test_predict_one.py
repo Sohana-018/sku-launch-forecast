@@ -356,6 +356,12 @@ def test_week_holiday_names_keeps_calendar_names_first_and_never_duplicates():
     assert predict._week_holiday_names(["Test Day"], []) == ["Test Day"]
 
 
+def test_week_holiday_names_skips_national_holiday_label_for_a_named_week():
+    assert predict._week_holiday_names(["Gandhi Jayanti"], ["National holiday"]) == ["Gandhi Jayanti"]
+    assert predict._week_holiday_names([], ["National holiday"]) == ["National holiday"]
+    assert predict._week_holiday_names(["Diwali"], ["Diwali", "Festive sale"]) == ["Diwali", "Festive sale"]
+
+
 def test_predict_one_labels_holiday_weeks_by_flag(fake_holidays):
     resolve_pack_or_skip()
     weeks = predict.predict_one(PRODUCT)["weeks"]
@@ -365,7 +371,7 @@ def test_predict_one_labels_holiday_weeks_by_flag(fake_holidays):
     assert holidays[2] == [] and weeks[2]["holiday_units"] == 0.0  # only a lift < 1: no label
     assert holidays[6] == ["Festive sale", "Wedding season"]  # calendar name kept, no duplicate
     assert holidays[1] == ["Festive Sale", "Wedding season"]
-    assert holidays[3] == ["Test Day", "National holiday"]  # calendar names first
+    assert holidays[3] == ["Test Day"]  # a named week is the national holiday: no extra label
     assert holidays[0] == ["Diwali"]
     for names in holidays:
         assert len(names) == len({n.lower() for n in names})

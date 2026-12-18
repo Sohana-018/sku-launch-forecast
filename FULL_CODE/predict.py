@@ -1360,9 +1360,14 @@ def _holiday_units(p50: float, flags: dict, sub_category: str) -> float:
 
 def _week_holiday_names(names: list, labels: list[str]) -> list[str]:
     """The calendar's names first, in order, then each flag label not already represented
-    (case-insensitive, also when a name contains the label, e.g. "Diwali"); no duplicates."""
+    (case-insensitive, also when a name contains the label, e.g. "Diwali"); no duplicates.
+    "National holiday" is never added when the calendar already named the week: that name is
+    the national holiday."""
     out = [str(n) for n in names]
+    has_calendar_name = bool(out)
     for label in labels:
+        if has_calendar_name and label.strip().lower() == "national holiday":
+            continue
         if not any(label.lower() in name.lower() for name in out):
             out.append(label)
     return out

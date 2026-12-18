@@ -208,19 +208,38 @@ def _holiday_result(holiday_units, source="average lift"):
     return result
 
 
-def test_explain_text_holiday_week_names_the_first_holiday_week():
+def test_explain_text_holiday_week_names_the_biggest_holiday_week():
     out = explain.explain_text(_holiday_result(280.0))
     _assert_clean(out)
     assert out["holiday"] == ("Week 3 is Diwali week: about 28% more sales expected "
                               "(based on past average holiday lift).")
 
 
+def test_explain_text_holiday_biggest_week_wins_over_an_earlier_small_one():
+    # week 3 (Diwali) adds 50 units, week 6 (Christmas) adds 100: week 6 is described
+    out = explain.explain_text(_holiday_result(50.0))
+    _assert_clean(out)
+    assert out["holiday"] == ("Week 6 is Christmas week: about 10% more sales expected "
+                              "(based on past average holiday lift).")
+
+
+def test_explain_text_holiday_ties_go_to_the_earlier_week():
+    out = explain.explain_text(_holiday_result(100.0))
+    assert out["holiday"].startswith("Week 3 is Diwali week: about 10% more sales expected")
+
+
+def test_explain_text_holiday_without_units_uses_the_first_named_week():
+    result = _holiday_result(0.0)
+    result["weeks"][5] = {**result["weeks"][5], "holiday_units": 0.0}
+    assert explain.explain_text(result)["holiday"] == "Week 3 is Diwali week."
+
+
 @pytest.mark.parametrize("holiday_units", [250.0, 250.4, 249.6])
-def test_explain_text_holiday_placeholder_share_gets_no_lift_label(holiday_units):
-    # predict_one()'s flat 25% placeholder (within 0.5 units) is not a past-lift estimate
+def test_explain_text_holiday_25_percent_lift_gets_the_lift_label(holiday_units):
     out = explain.explain_text(_holiday_result(holiday_units))
     _assert_clean(out)
-    assert out["holiday"] == "Week 3 is Diwali week: about 25% more sales expected."
+    assert out["holiday"] == ("Week 3 is Diwali week: about 25% more sales expected "
+                              "(based on past average holiday lift).")
 
 
 def test_explain_text_holiday_lift_label_only_for_average_lift_source():
