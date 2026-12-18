@@ -24,6 +24,30 @@ def test_streamlit_config_uses_minimal_toolbar():
     assert parsed.get("client", {}).get("toolbarMode") == "minimal"
 
 
+FORBIDDEN_VISIBLE = ("_total", "p50", "ratio_used")
+TABS = ["Overview", "Product details", "Buy plan", "New product", "Holiday impact"]
+
+
+def _visible_text(at: AppTest) -> list[str]:
+    """Every piece of text a user can read: headings, text, captions, notices, metric labels and
+    values, tab labels and widget labels (the injected CSS block is not visible)."""
+    texts = [
+        *(str(x.value) for x in at.title),
+        *(str(x.value) for x in at.header),
+        *(str(x.value) for x in at.subheader),
+        *(str(x.value) for x in at.markdown if not str(x.value).lstrip().startswith("<style>")),
+        *(str(x.value) for x in at.caption),
+        *(str(x.value) for x in at.info),
+        *(str(x.value) for x in at.success),
+        *(str(m.label) for m in at.metric),
+        *(str(m.value) for m in at.metric),
+        *(str(t.label) for t in at.tabs),
+    ]
+    for widgets in (at.selectbox, at.radio, at.toggle, at.button, at.number_input):
+        texts.extend(str(w.label) for w in widgets)
+    return texts
+
+
 def test_app_renders_cleanly_without_pack_data_or_rupee_signs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     empty_data = tmp_path / "empty_data"
     empty_data.mkdir()
@@ -33,14 +57,17 @@ def test_app_renders_cleanly_without_pack_data_or_rupee_signs(tmp_path: Path, mo
     assert not at.exception
     assert not at.error
 
+    # Exactly five tabs, in order
+    assert [t.label for t in at.tabs] == TABS
+
     metric_map = {m.label: m.value for m in at.metric}
-    assert metric_map["Forecasted SKUs"] == "150"
-    assert metric_map["Expected demand (units)"] == "336,155"
-    assert metric_map["Recommended buy (units)"] == "414,799"
-    assert metric_map["Low-Confidence SKUs"] == "33"
-    assert metric_map["Model WAPE"] == "0.4104"
-    assert metric_map["Model Coverage"] == "78.86%"
-    assert metric_map["Primary Score"] == "0.6747"
+    assert metric_map["Products forecast"] == "150"
+    assert metric_map["Expected 8-week units"] == "336,155"
+    assert metric_map["Recommended buy"] == "414,799"
+    assert metric_map["Products needing a closer look"] == "33"
+    assert metric_map["Forecast error (lower is better)"] == "0.4104"
+    assert metric_map["Sales inside our range"] == "78.86%"
+    assert metric_map["Competition score (higher is better)"] == "0.6747"
     # Without dev_truth.csv, money/cost metrics are left out cleanly
     assert "Baseline Cost" not in metric_map
     assert "Our Model Cost" not in metric_map
@@ -50,25 +77,36 @@ def test_app_renders_cleanly_without_pack_data_or_rupee_signs(tmp_path: Path, mo
     top10_rendered = at.dataframe[0].value
     assert list(top10_rendered["sku_id"]) == list(lc_expected["sku_id"])
 
-    # Enforce cleaned wording across all rendered widgets
-    all_text = [
-        *(str(x.value) for x in at.title),
-        *(str(x.value) for x in at.subheader),
-        *(str(x.value) for x in at.metric),
-        *(str(x.value) for x in at.markdown),
-        *(str(x.value) for x in at.caption),
-        *(str(x.value) for x in at.info),
-    ]
-    joined = "\n".join(all_text)
+    # Product details opens with the plain statements from explain_text()
+    statements = [str(x.value) for x in at.markdown]
+    assert any(s.startswith("Expect about ") and s.endswith(" units in the first 8 weeks.") for s in statements)
+    assert any(s.startswith("Buy about ") for s in statements)
+    assert [t.label for t in at.toggle][0] == "Show details" and at.toggle[0].value is False
+
+    # Enforce cleaned wording across everything a user can read
+    visible = _visible_text(at)
+    joined = "\n".join(visible)
     assert "₹" not in joined
     assert "Mode: FINAL" not in joined
     assert "Unsure Score" not in joined
     assert "📊" not in joined
     assert "Stockout cost = 200" in joined
     assert "Leftover cost = 80" in joined
-    assert "Uncertainty" in joined
+    assert "need a closer look" in joined
+    for text in visible:
+        for forbidden in FORBIDDEN_VISIBLE:
+            assert forbidden not in text, (forbidden, text)
+
+    # The details toggle opens the technical breakdown without errors
+    at.toggle[0].set_value(True).run()
+    assert not at.exception and not at.error
+    assert any("How the expected units add up" in str(x.value) for x in at.markdown)
+    for text in _visible_text(at):
+        for forbidden in FORBIDDEN_VISIBLE:
+            assert forbidden not in text, (forbidden, text)
 
     # Interactive override button records an override row
+    assert at.button[0].label == "Save quantity override"
     at.button[0].click().run()
     assert not at.exception
     assert any("Override saved" in s.value for s in at.success)
@@ -133,4 +171,4 @@ def test_app_falls_back_when_model_bundle_raises_typeerror(tmp_path: Path, monke
     assert not at.exception
     assert not at.error
     metric_map = {m.label: m.value for m in at.metric}
-    assert metric_map["Forecasted SKUs"] == "150"
+    assert metric_map["Products forecast"] == "150"

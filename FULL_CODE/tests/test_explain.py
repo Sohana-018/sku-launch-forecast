@@ -1,8 +1,11 @@
-import numpy as np
-import pandas as pd
-
+import math
+import re
 import sys
 from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -68,3 +71,158 @@ def test_driver_units_calculation_and_sorting(monkeypatch):
         "brand_tier",
         "week",
     ]
+
+
+# ---------------------------------------------------------------------------
+# plain_label
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "feature, expected",
+    [
+        ("analogue_blend", "sales of the 5 most similar past products"),
+        ("price_inr_scaled", "price compared with others in its sub-category"),
+        ("launch_month_sin", "launch month"),
+        ("launch_month_cos", "launch month"),
+        ("marketing_spend_flag", "marketing campaign"),
+        ("week_number", "week after launch"),
+        ("brand_tier_private_label", "brand tier: private label"),
+        ("sub_category_t_shirts", "sub-category: t-shirts"),
+        ("sub_category_ethnic_footwear", "sub-category: ethnic footwear"),
+        ("category_home_textiles", "category: home textiles"),
+        ("price_band_premium", "price band: premium"),
+        ("colour_Charcoal Grey", "colour: Charcoal Grey"),
+        ("material_Cotton_Blend", "material: Cotton Blend"),
+        ("some_new_column", "some new column"),
+    ],
+)
+def test_plain_label(feature, expected):
+    assert explain.plain_label(feature) == expected
+    assert "_" not in explain.plain_label(feature)
+
+
+def test_driver_units_labels_use_plain_label(monkeypatch):
+    feature_rows = pd.DataFrame(np.zeros((8, 2)), columns=["analogue_blend", "colour_Black"])
+
+    class FakeExplainer:
+        def __init__(self, model):
+            pass
+
+        def shap_values(self, data):
+            return np.ones((8, 2))
+
+    monkeypatch.setattr(explain.shap, "TreeExplainer", FakeExplainer)
+    out = explain.driver_units({"models": {0.5: object()}}, feature_rows)
+    assert out["label"].tolist() == ["sales of the 5 most similar past products", "colour: Black"]
+
+
+# ---------------------------------------------------------------------------
+# explain_text
+# ---------------------------------------------------------------------------
+def _result(**overrides):
+    weeks = [
+        {"week": i, "week_start": f"2026-09-{21 + 7 * (i - 1):02d}" if i == 1 else "2026-10-05",
+         "p10": 400.0, "p50": 1000.0, "p90": 2000.0, "holidays": [], "holiday_units": 0.0}
+        for i in range(1, 9)
+    ]
+    result = {
+        "product": {"sku_id": "NEW-0001", "category": "apparel", "sub_category": "kurtas",
+                    "brand_tier": "national_brand", "colour": "Off White", "material": "Khadi"},
+        "weeks": weeks,
+        "total": {"p10": 4068.99, "p50": 8302.45, "p90": 16971.47},
+        "buy": {"qty": 10244, "ratio": 1.2338, "low_conf": False},
+        "neighbours": [],
+        "confidence": {"score": 38.3, "level": "Medium",
+                       "reasons": ["The 5 similar products sold between 905 and 2,776 units in 8 weeks",
+                                   "The forecast range is wide: 619 to 3,055 units"]},
+        "drivers": [
+            {"feature": "analogue_blend", "label": "sales of the 5 most similar past products", "units": 2049.86},
+            {"feature": "price_inr_scaled", "label": "price compared with others in its sub-category", "units": -83.8},
+            {"feature": "sub_category_t_shirts", "label": "sub-category: t-shirts", "units": -24.2},
+            {"feature": "colour_Black", "label": "colour: Black", "units": 0.4},
+        ],
+        "warnings": [],
+        "holiday_source": "average lift",
+    }
+    result.update(overrides)
+    return result
+
+
+def _all_strings(out):
+    return [out["headline"], out["range"], out["confidence"], out["buy"], out["holiday"], *out["reasons"]]
+
+
+def _assert_clean(out):
+    assert set(out) == {"headline", "range", "reasons", "confidence", "buy", "holiday"}
+    assert isinstance(out["reasons"], list) and 2 <= len(out["reasons"]) <= 3
+    assert all(isinstance(r, str) and r for r in out["reasons"])
+    for text in _all_strings(out):
+        assert isinstance(text, str)
+        lowered = text.lower()
+        assert "nan" not in lowered.split() and "nan." not in lowered and "nan," not in lowered
+        assert "p50" not in lowered and "p10" not in lowered and "p90" not in lowered
+        assert not re.search(r"\b(shap|ratio)\b", lowered)
+        assert "_" not in text
+
+
+def test_round_units_rule():
+    assert explain.round_units(42) == 40 and explain.round_units(43) == 45
+    assert explain.round_units(847) == 850 and explain.round_units(83.8) == 85
+    assert explain.round_units(8302.45) == 8300 and explain.round_units(16971.47) == 16950
+    assert explain.round_units(-312.5) == -310
+    assert explain.format_units(10244) == "10,250"
+    assert explain.round_units(float("nan")) == 0
+
+
+def test_explain_text_full_result():
+    out = explain.explain_text(_result())
+    _assert_clean(out)
+    assert out["headline"] == "Expect about 8,300 units in the first 8 weeks."
+    assert out["range"] == "Sales will most likely land between 4,050 and 16,950 units (8 in 10 chance)."
+    assert out["reasons"] == [
+        "Similar past products sold well, which adds about 2,050 units.",
+        "Its price is high for its sub-category, which takes away about 85 units.",
+        "Not being in t-shirts takes away about 25 units.",
+    ]  # colour_Black (0.4 units) rounds to 0 and is skipped
+    assert out["confidence"].startswith("Confidence is Medium: the 5 similar products sold between 905")
+    assert out["confidence"].endswith("619 to 3,055 units.")
+    assert out["buy"].startswith("Buy about 10,250 units.")
+    assert "running out" in out["buy"] and "leftover" in out["buy"]
+    assert out["holiday"] == ""
+
+
+def test_explain_text_low_confidence():
+    out = explain.explain_text(_result(
+        buy={"qty": 724, "ratio": 1.2349, "low_conf": True},
+        confidence={"score": 68.2, "level": "Low", "reasons": ["Its closest past product is far away"]},
+    ))
+    _assert_clean(out)
+    assert out["buy"] == ("Buy about 720 units. We added extra cover because this product "
+                          "is unlike most past launches.")
+    assert out["confidence"] == "Confidence is Low: its closest past product is far away."
+
+
+def test_explain_text_holiday_week():
+    result = _result()
+    result["weeks"][2] = {**result["weeks"][2], "holidays": ["Diwali"], "p50": 1000.0, "holiday_units": 250.0}
+    result["weeks"][5] = {**result["weeks"][5], "holidays": ["Christmas"], "holiday_units": 100.0}
+    out = explain.explain_text(result)
+    _assert_clean(out)
+    assert out["holiday"] == ("Week 3 is Diwali week: about 25% more sales expected "
+                              "(based on past average holiday lift).")
+    out_model = explain.explain_text({**result, "holiday_source": "model"})
+    assert out_model["holiday"] == "Week 3 is Diwali week: about 25% more sales expected."
+
+
+def test_explain_text_fills_reasons_when_drivers_are_missing_or_tiny():
+    for drivers in (None, [], [{"feature": "colour_Black", "units": 0.2}], [{"units": float("nan")}]):
+        out = explain.explain_text(_result(drivers=drivers))
+        _assert_clean(out)
+        assert len(out["reasons"]) == 2
+
+
+def test_explain_text_empty_and_junk_inputs_never_raise():
+    for bad in ({}, None, {"total": {"p50": float("nan")}}, {"weeks": [None, {"holidays": None}]},
+                {"buy": "x", "confidence": None, "drivers": "y"}):
+        out = explain.explain_text(bad)
+        _assert_clean(out)
+    assert math.isfinite(explain.round_units(1e9))

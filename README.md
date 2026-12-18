@@ -30,7 +30,8 @@ Built for **R4 — Demand Forecasting for the New Product With No History** (Tal
 - **Buy quantity:** buy = P50 total × a ratio. The ratio is the 5/7 quantile of past actual/forecast ratios, from the newsvendor critical ratio `CU / (CU + CO)` = 200 / (200 + 80). Low-confidence SKUs get their own ratio (`buy.csv`).
 - **Explanations:** SHAP breakdown of each SKU's P50 into the analogue blend, a base value and its top 5 drivers (`explanations.csv`).
 - **Uncertainty ranking:** a 0–100 "unsure score" per SKU, from analogue distance, neighbour disagreement, range width and never-seen colours or materials, with two plain-English reasons each. The 10 least-confident SKUs go to `least_confident_10.csv`.
-- **Dashboard:** a Streamlit app with four tabs: Portfolio Overview, SKU Explorer, Buy Override & Export, and Holdout & Costs.
+- **Plain statements:** `explain.explain_text()` turns a forecast into short sentences a buyer can read: how many units to expect, the likely range, the 2–3 biggest reasons, how confident we are, how many to buy and any holiday week. Numbers are rounded and there is no P10/P50/P90 or SHAP jargon (`explain.py`).
+- **Dashboard:** a Streamlit app with five tabs: Overview, Product details, Buy plan, New product and Holiday impact (see [Dashboard](#dashboard-tabs) below).
 
 ### Results on the honest holdout
 
@@ -152,6 +153,16 @@ streamlit run app.py
 
 With the pack at `pack/`, the app runs live inference and shows "Data source: Live inference (pack/data)". Without the pack, it shows the committed outputs.
 
+<a id="dashboard-tabs"></a>The sidebar filters by category and confidence, and **Find a product** searches by product name (the SKU ID is shown in brackets; without the pack only SKU IDs are available, except for the 10 least-confident products). The five tabs:
+
+| Tab | What it shows |
+| :--- | :--- |
+| **Overview** | Four headline numbers (products forecast, expected 8-week units, recommended buy, products needing a closer look), the 10 least-confident products with the reason for each, expected units and buy by category, and a full product table. **How accurate is this?** at the bottom shows the dev-holdout accuracy against the organisers' baseline (forecast error 0.4104, 78.86% of actual sales inside our range, competition score 0.6747) and, when `dev_truth.csv` is present, the stock-cost comparison. |
+| **Product details** | For the product picked in the sidebar: the plain statements first (expected units, likely range, top reasons, confidence, buy, holiday week), then the week-by-week chart with holiday weeks shaded and named. **Show details** (off by default) adds how the expected units add up (similar past products, starting point, top 5 factors) and what makes the forecast less certain. |
+| **Buy plan** | The buy sentence, the recommended quantity, your own quantity with **Save quantity override**, the last 10 overrides and **Download buy plan (CSV)**. |
+| **New product** | A form for a product that is not in the pack: category, sub-category, brand tier, colour, material (or a new one), price (the price band is filled in automatically), launch Monday, optional name and marketing support. **Forecast demand** runs `predict.predict_one()` with the frozen model and shows the forecast, the buy, the confidence, warnings and the 5 closest past products. |
+| **Holiday impact** | Reserved for the holiday analysis (`ui_holidays.py`); it currently shows a "coming soon" note. Holiday weeks already appear in Product details and in the plain statements. |
+
 **Optional checks:**
 
 ```bash
@@ -178,16 +189,16 @@ cd FULL_CODE
 python -m pytest -q
 ```
 
-Expected result (**168 tests collected**, about 4–5 minutes):
+Expected result (**200 tests collected**, about 6–7 minutes):
 
-- **With the pack present:** **167 passed, 1 failed** (`tests/test_holiday_effects.py::test_lift_table_diwali_and_festive_lifts`, where `holiday_effects.lift_table()` returns `1.3561` for Diwali and `1.2610` for festive sale vs `1.28 ± 0.05` and `1.18 ± 0.05`).
-- **Without the pack (`R4_DATA` unset and no data folder):** **143 passed, 20 skipped, 5 failed**. Most tests build small synthetic datasets in temporary folders (`test_app.py` reads the committed outputs in `FULL_CODE/`). The 20 pack-dependent tests in `test_catalog.py`, `test_contracts_v2.py`, and `test_holiday_effects.py` skip when the pack is absent, while 5 tests in `test_predict_one.py` currently require the pack and fail with `FileNotFoundError` without it.
+- **With the pack present:** **197 passed, 3 failed**, 0 skipped. The 3 known failures: `tests/test_holiday_effects.py::test_lift_table_diwali_and_festive_lifts` (`holiday_effects.lift_table()` returns `1.3561` for Diwali and `1.2610` for festive sale vs `1.28 ± 0.05` and `1.18 ± 0.05`); `tests/test_predict_one.py::test_predict_one_falls_back_without_catalog_and_holiday_effects`; and `tests/test_predict_one.py::test_predict_one_drivers_are_labelled_placeholders_while_driver_units_is_a_stub` (it expects placeholder drivers, but `explain.driver_units()` is now real).
+- **Without the pack (`R4_DATA` unset and no data folder):** **163 passed, 20 skipped, 17 failed**. Most tests build small synthetic datasets in temporary folders (`test_app.py` and `test_explain.py` need only the committed outputs in `FULL_CODE/`). The 20 pack-dependent tests in `test_catalog.py`, `test_contracts_v2.py` and `test_holiday_effects.py` skip when the pack is absent. The 17 failures are tests that read the pack's history without skipping: 8 in `test_predict_one.py`, 4 in `test_new_product_contracts.py`, 3 in `test_new_product_tab.py`, 1 in `test_similarity_final.py` and 1 in `test_uncertainty.py`; they fail with `FileNotFoundError`.
 
 The test configuration is pytest's default; there is no `pytest.ini` or `conftest.py`.
 
 | File | Tests | What it covers |
 | :--- | :---: | :--- |
-| `test_similarity_final.py` | 31 | Final-mode attribute encoding, colour normalisation, weights, neighbour search and stable tie-breaks |
+| `test_similarity_final.py` | 32 | Final-mode attribute encoding, colour normalisation, weights, neighbour search and stable tie-breaks |
 | `test_calibrate.py` | 18 | CQR calibration, interval metrics, buy-ratio quantile edge cases |
 | `test_model.py` | 15 | Feature tables, quantile bands (non-negative, ordered), out-of-fold CV |
 | `test_run.py` | 15 | End-to-end pipeline on synthetic data, data-folder lookup, `--from-artifacts`, artifact consistency |
@@ -195,15 +206,18 @@ The test configuration is pytest's default; there is no `pytest.ini` or `conftes
 | `test_catalog.py` | 11 | Product validation warnings, price bands vs history, Monday launch window (pack-dependent tests skip without pack) |
 | `test_holiday_effects.py` | 11 | Holiday calendar `week_flags`, sub-category and overall flag lifts (pack-dependent tests skip without pack) |
 | `test_contracts_v2.py` | 9 | v2 `USE_HOLIDAY_FEATURES` switch, product schema, `catalog` and `holiday_effects` contracts (pack-dependent tests skip without pack) |
-| `test_predict_one.py` | 8 | Single-SKU `predict_one()` contract shape, festive calendar warnings, lazy bundle load |
+| `test_predict_one.py` | 10 | Single-SKU `predict_one()` contract shape, festive calendar warnings, lazy bundle load, and the Gate 1 check that all 150 SKUs match the submission and `buy.csv` |
 | `test_similarity_baseline.py` | 7 | Locks the earlier baseline similarity behaviour |
-| `test_uncertainty.py` | 7 | Unsure-score components and reasons |
+| `test_uncertainty.py` | 8 | Unsure-score components and reasons |
 | `test_new_product_contracts.py` | 6 | v2 `neighbours_for`, `score_one`, and `render_new_product_tab` Phase 0 contracts |
-| `test_app.py` | 4 | Streamlit app renders without errors, headline numbers match the committed outputs |
+| `test_explain.py` | 22 | SHAP driver units, plain feature labels, plain-language statements (rounding, reasons, confidence, buy, holiday week, missing keys) |
+| `test_app.py` | 4 | Streamlit app renders the five tabs without errors, headline and accuracy numbers match the committed outputs, no raw column names visible, override saves |
+| `test_new_product_tab.py` | 4 | New product form: launch Mondays, product building, render and submit |
 | `test_data_dir_lookup.py` | 4 | `R4_DATA` lookup order in `uncertainty.py`, `validate_uncertainty.py` and both `check_neighbours.py` scripts |
 | `test_data_resolve.py` | 4 | `data.resolve_data_dir()` precedence (`R4_DATA`, `data/`, `pack/data/`) and missing-file errors |
 | `test_least_confident.py` | 3 | `write_least_confident.py` cross-checks against `buy.csv` |
 | `test_metrics_final.py` | 3 | `write_metrics_final.py` on a tiny fake set of artifacts |
+| `test_explain_contract.py` | 2 | `driver_units` and `explain_text` return shapes (CONTRACTS.md 9.2) |
 
 The tests do not run the real pack end to end. The real-data check is `run.py --require-official-check`, which runs the organisers' `evaluate.py --check-only`.
 
@@ -232,8 +246,9 @@ The tests do not run the real pack end to end. The real-data check is `run.py --
     ├── calibrate.py        # CQR calibration, interval metrics, buy-ratio quantile
     ├── predict.py          # batch prediction, artifact loading and checks, submission writer
     ├── uncertainty.py      # 0–100 unsure score and plain-English reasons
-    ├── decision.py         # newsvendor buy rule (used by the app's buy override tab)
-    ├── explain.py          # SHAP driver names (used by the app)
+    ├── decision.py         # newsvendor buy rule (used by the app's stock-cost comparison)
+    ├── explain.py          # SHAP driver units, plain labels and plain-language statements
+    ├── ui_theme.py         # card, metric row and statement block helpers for the app tabs
     ├── write_buy_explanations.py  # buy.csv + explanations.csv
     ├── write_least_confident.py   # least_confident_10.csv
     ├── write_metrics_final.py     # artifacts/metrics_final.json
@@ -357,7 +372,7 @@ MIT, copyright 2026 IdeaVerse. See `LICENSE`.
 
 - **A full run rewrites the committed artifacts** with a new run id and timestamp. The predictions are unchanged. Use `--from-artifacts` to leave the repo clean.
 - **Data lookup still differs in two places.** `app.py` uses `R4_DATA` even when that folder is incomplete, and `compare_models.py` reads `pack/data/dev_truth.csv` unless given `--truth`. All other scripts follow the order in section 2.
-- **The tests take 4–5 minutes** across 168 tests; the pack-dependent v2 tests in `test_catalog.py`, `test_contracts_v2.py`, and `test_holiday_effects.py` skip when the pack is absent.
+- **The tests take 6–7 minutes** across 200 tests; the pack-dependent v2 tests in `test_catalog.py`, `test_contracts_v2.py`, and `test_holiday_effects.py` skip when the pack is absent.
 
 **Next steps**
 
