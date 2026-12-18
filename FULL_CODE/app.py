@@ -24,6 +24,9 @@ import decision  # noqa: E402
 import explain  # noqa: E402
 import predict as predict_mod  # noqa: E402
 import uncertainty  # noqa: E402
+import ui_theme
+from ui_new_product import render_new_product_tab
+from ui_holidays import render_holiday_tab
 
 
 st.set_page_config(
@@ -836,18 +839,34 @@ def main() -> None:
     k2.metric("Expected demand (units)", f"{filtered['p50_total'].sum():,.0f}")
     k3.metric("Recommended buy (units)", f"{int(filtered['buy_qty'].sum()):,}")
     k4.metric("Low-Confidence SKUs", f"{int(filtered['is_low_conf'].sum()):,}", f"Dev score {primary_score}")
-
-    tab_overview, tab_sku, tab_buy, tab_bench = st.tabs(
-        ["Portfolio Overview", "SKU Explorer", "Buy Override & Export", "Holdout & Costs"]
+    tab_overview, tab_sku, tab_buy, tab_bench, tab_new, tab_holiday = st.tabs(
+        [
+            "Portfolio Overview",
+            "SKU Explorer",
+            "Buy Override & Export",
+            "Holdout & Costs",
+            "New Product",
+            "Holiday Impact",
+        ]
     )
+
     with tab_overview:
-        _render_overview_tab(filtered, ctx["least_conf_df"])  # type: ignore[arg-type]
+        _render_overview_tab(filtered, ctx["least_conf_df"])
+
     with tab_sku:
         _render_sku_explorer_tab(selected_sku, summary_df, ctx)
+
     with tab_buy:
         _render_buy_override_tab(selected_sku, summary_df)
+
     with tab_bench:
         _render_benchmark_tab(ctx, p50_reconciled)
+
+    with tab_new:
+        render_new_product_tab()
+
+    with tab_holiday:
+        render_holiday_tab()
 
 
 if __name__ == "__main__":
