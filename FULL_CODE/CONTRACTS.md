@@ -150,73 +150,81 @@ Truth is aggregated to national by `groupby(["sku_id", "week_number"])["actual_u
   - `drivers(p50_model, X_new, columns, top_n=TOP_N_DRIVERS) -> pd.Series`: computes mean SHAP values for `p50_model` over `X_new` via `shap.TreeExplainer`, sorted by absolute value descending and truncated to `top_n`.
 - **`uncertainty.py`**:
   - `naive_order(category, price_band) = average 8-week total units (national, 6 clusters summed) of past SKUs in the same category and price_band, history only, SKUs with fully visible first 8 weeks only; fewer than 3 SKUs falls back to the category average.`
-# Phase 0: contracts and stubs (6:30–7:00 PM)
 
-Everything in this folder is already tested together: with all of it applied, the app opens with the new
-tabs and the full test suite passes (115 existing + 6 new contract tests on the zip we checked; expect
-119 + 6 = 125 on your latest main).
+---
 
-Folder layout mirrors the repo: files under `FULL_CODE/` go into your `FULL_CODE/`.
-Files in `FULL_CODE/_append/` are **added to the end** of an existing file (never replace the file).
+## 9. v2 contracts: judge feedback build (agreed by all four, Fri 18 Dec, 6:45 PM)
 
-## 6:30–6:45 · All four, one laptop (person A drives)
+Every function below exists from Phase 0 as a stub with this exact signature and return shape.
+A signature changes only at a stand-up with all four, and the change is written here the same hour.
 
-1. Read `FULL_CODE/CONTRACTS_v2_section.md` aloud and change anything the team disagrees with.
-2. Record the protected numbers, then paste the section at the end of `FULL_CODE/CONTRACTS.md`:
-   ```
-   cd FULL_CODE
-   python -m pytest -q                       # write down the pass count
-   python -c "import hashlib;print(hashlib.sha256(open('../submission/R4_predictions.csv','rb').read()).hexdigest())"
-   ```
-   Put the hash into section 9 where it says `<paste ...>`. The primary score to protect is 0.6747.
-3. Add `_append/config_append.py` to the end of `config.py`, and add `tests/test_contracts_v2.py`.
-4. Commit and merge:
-   ```
-   git switch main && git pull --rebase origin main
-   git switch -c all/contracts-v2
-   git add CONTRACTS.md config.py tests/test_contracts_v2.py
-   git commit -m "all: v2 contracts, USE_HOLIDAY_FEATURES switch, contract tests"
-   git push -u origin all/contracts-v2      # open the PR, one reviewer, merge
-   ```
-   The contract test **fails** until every stub below lands. That is expected; it goes green at Gate 0.
+**Protected numbers (Phase 0):** primary score 0.6747 on the 107 dev SKUs; all tests passing;
+`submission/R4_predictions.csv` SHA-256 = `<paste the output of: python -c "import hashlib;print(hashlib.sha256(open('../submission/R4_predictions.csv','rb').read()).hexdigest())">`.
 
-## 6:45–7:00 · Each person on their own branch
+### 9.1 The product record
 
-Everyone first: `git switch main && git pull --rebase origin main`
+One new product is a `dict` with the same keys as a row of `new_skus.csv`:
 
-| Role | Branch | Copy in (new files) | Add to the end of | Commit message |
-|---|---|---|---|---|
-| A | `A/stubs` | `catalog.py`, `holiday_effects.py`, `ui_holidays.py` | — | `A: stubs for catalog, holiday effects, holiday tab` |
-| B | `B/stubs` | `ui_new_product.py` | `similarity.py` ← `_append/similarity_append.py`; `uncertainty.py` ← `_append/uncertainty_append.py` | `B: stubs for neighbours_for, score_one, new product tab` |
-| C | `C/stubs` | — | `predict.py` ← `_append/predict_append.py` | `C: stub predict_one in the v2 result shape` |
-| D | `D/stubs` | `ui_theme.py` | `explain.py` ← `_append/explain_append.py`; then the two `app.py` edits in `_append/app_patch.txt` | `D: stubs for driver_units, explain_text, theme; new tabs` |
+| Key | Type | Notes |
+|---|---|---|
+| `sku_id` | str | Optional; `predict_one` uses `"NEW-0001"` if missing |
+| `sku_name` | str | Optional, display only |
+| `category`, `sub_category` | str | Lower-case values as in the pack, e.g. `"apparel"`, `"t_shirts"` |
+| `colour`, `material` | str | Any string; unseen values are allowed and produce a warning |
+| `price_inr` | int | Rupees |
+| `price_band` | str | `"value"`, `"mid"` or `"premium"`; the form fills it with `catalog.price_band_for()` |
+| `brand_tier` | str | `"private_label"`, `"national_brand"` or `"premium_brand"` |
+| `launch_date` | str | A Monday, `"YYYY-MM-DD"`, inside `catalog.launch_window()` |
+| `launch_month` | int | 1–12, derived from `launch_date` |
+| `marketing_spend_flag` | int | 0 or 1 |
 
-Then each person:
+### 9.2 Functions
+
+| Function | File, owner | Returns |
+|---|---|---|
+| `get_options()` | `catalog.py`, A | `{category: {sub_category: {"colours": [...], "materials": [...], "price": {"min", "typical_low", "typical_high", "max"}}}}` |
+| `price_band_for(sub_category, price_inr)` | `catalog.py`, A | `"value"`, `"mid"` or `"premium"` |
+| `launch_window()` | `catalog.py`, A | `(first_monday, last_monday)` as `datetime.date`; all 8 weeks fit in the calendar |
+| `validate_product(product)` | `catalog.py`, A | `(clean_product: dict, warnings: list[str])`; raises `ValueError` only for missing required keys |
+| `week_flags(week_start)` | `holiday_effects.py`, A | `{"flags": {flag_name: 0 or 1}, "holidays": [plain names]}` |
+| `lift_table()` | `holiday_effects.py`, A | DataFrame: `flag`, `label`, `weeks_seen`, `lift` (1.28 = +28%) |
+| `lift_by_subcategory(flag)` | `holiday_effects.py`, A | DataFrame: `sub_category`, `lift` |
+| `render_holiday_tab()` | `ui_holidays.py`, A | Draws the Holiday impact tab; returns `None` |
+| `neighbours_for(product_row, bundle)` | `similarity.py`, B | list of 5 dicts: `sku_id`, `sku_name`, `distance`, `units_8wk` |
+| `score_one(product_row, prediction, bundle)` | `uncertainty.py`, B | `{"score": 0–100 float, "level": "High"/"Medium"/"Low", "reasons": [2 str]}` |
+| `render_new_product_tab()` | `ui_new_product.py`, B | Draws the New product tab; returns `None` |
+| `predict_one(product, use_holidays=None)` | `predict.py`, C | The result dict in 9.3; `use_holidays=None` means "use `config.USE_HOLIDAY_FEATURES`" |
+| `driver_units(bundle, feature_rows)` | `explain.py`, D | DataFrame: `feature`, `label`, `units` (summed over the 8 weeks, sorted by absolute units) |
+| `explain_text(result)` | `explain.py`, D | `{"headline", "range", "reasons": [2–3 str], "confidence", "buy", "holiday"}`; `holiday` may be `""` |
+| `card()`, `metric_row()`, `statement_block()` | `ui_theme.py`, D | Streamlit helpers; return `None` |
+
+### 9.3 What `predict_one` returns
+
+```python
+{
+    "product":    dict,                      # the cleaned product record
+    "weeks":      [                          # exactly 8, week 1 first
+        {"week": 1, "week_start": "2026-10-12", "p10": float, "p50": float, "p90": float,
+         "holidays": ["Diwali week"], "holiday_units": float},   # holiday_units may be 0.0
+    ],
+    "total":      {"p10": float, "p50": float, "p90": float},    # 8-week sums
+    "buy":        {"qty": int, "ratio": float, "low_conf": bool},
+    "neighbours": [ ...5 dicts from neighbours_for... ],
+    "confidence": { ...dict from score_one... },
+    "drivers":    [{"feature": str, "label": str, "units": float}, ...],  # top 5
+    "warnings":   [str, ...],
+    "holiday_source": "model" or "average lift",                   # how holiday_units was computed
+}
 ```
-git add <your files only>
-git commit -m "<message above>"
-git push -u origin <your branch>             # PR, one reviewer from another role, merge
-```
 
-Merge order if two PRs are ready at once: A, B, C, D (D's `app.py` imports A's and B's tab files).
+Rules: `0 <= p10 <= p50 <= p90` every week; no NaN or inf; `buy.qty` is a whole number.
 
-## Gate 0 · 7:00 PM check (one person runs it after all four merges)
+### 9.4 Switch
 
-```
-git switch main && git pull --rebase origin main
-cd FULL_CODE
-python -m pytest -q                           # all pass, including tests/test_contracts_v2.py
-streamlit run app.py                          # tabs: Overview, Product details, New product,
-                                              # Holiday impact, Buy plan, Holdout & Costs
-```
-Both new tabs show "coming soon". If both checks pass, Phase 1 starts.
+`config.USE_HOLIDAY_FEATURES = False` until the Gate 2 decision. Only C changes how it is used
+(through `run.py` arguments); only A edits `config.py`.
 
-## What each stub is for
+### 9.5 Clarifications (no signature changes)
 
-The stubs return fixed, realistic data in exactly the agreed shape, so nobody waits:
-B and D can build their pages against C's stub `predict_one()`; C can call A's, B's and D's stubs
-inside `predict_one()`; A and B can use D's `ui_theme.py`. In Phase 1, each owner replaces the
-bodies of **their own** functions only. `tests/test_contracts_v2.py` must stay green after every swap.
-
-Note: the old "Holdout & Costs" tab is kept as a sixth tab. D decides in Phase 2 whether to fold it
-into Overview.
+- `score_one(product_row, prediction, bundle)`: `prediction` is a dict with `weeks`, `total`, `is_low_conf`, `has_unseen` and `mean_dist` for that one product, taken from `predict_with_details()`.
+- `driver_units(bundle, feature_rows)`: `feature_rows` is the model's 8-row feature table for one product, with columns equal to `bundle["feature_columns"]`.
