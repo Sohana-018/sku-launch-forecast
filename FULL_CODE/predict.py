@@ -1217,8 +1217,8 @@ LAUNCH_DATE_REQUIRED = "launch_date is required to forecast: pick a launch Monda
 CALENDAR_NOT_LOADED = "Holiday calendar not loaded; holiday effects not shown"
 N_DRIVERS = 5
 # Average holiday lifts from holiday_effects, loaded on first use and kept for the process:
-# "overall" -> {flag: lift} from lift_table(); "by_sub" -> {flag: {sub_category: lift}} from
-# lift_by_subcategory(flag), filled one flag at a time as weeks need it.
+# "overall" -> {flag: lift} and "labels" -> {flag: plain label} from lift_table(); "by_sub" ->
+# {flag: {sub_category: lift}} from lift_by_subcategory(flag), filled one flag at a time.
 _LIFT_CACHE: dict[str, dict] = {}
 _BUNDLE_CACHE: dict[str, object] = {}  # empty until the first predict_one() call
 
@@ -1312,6 +1312,12 @@ def _flag_lift(flag: str, sub_category: str) -> float | None:
 
     if "overall" not in _LIFT_CACHE:
         table = holiday_effects.lift_table()
+        labels = table["label"] if "label" in table.columns else [None] * len(table)
+        _LIFT_CACHE["labels"] = {
+            str(flag): str(label).strip()
+            for flag, label in zip(table["flag"], labels)
+            if label is not None and pd.notna(label) and str(label).strip()
+        }
         _LIFT_CACHE["overall"] = _finite_lifts(table["flag"], table["lift"])
         _LIFT_CACHE["by_sub"] = {}
     by_sub = _LIFT_CACHE["by_sub"]
@@ -1322,21 +1328,44 @@ def _flag_lift(flag: str, sub_category: str) -> float | None:
     return lift if lift is not None else _LIFT_CACHE["overall"].get(flag)
 
 
-def _holiday_units(p50: float, flags: dict, sub_category: str) -> float:
-    """Explanatory holiday uplift for one week: P50 x (lift - 1) for the largest average lift
-    among the week's switched-on flags (lifts are not multiplied), rounded to 0.1 and never
-    below 0. 0.0 for a week with no switched-on flag or when the lifts are unavailable.
-    Not added to P10/P50/P90."""
+def _holiday_effect(p50: float, flags: dict, sub_category: str) -> tuple[float, list[str]]:
+    """Explanatory holiday uplift for one week and the flags behind it.
+
+    Units: P50 x (lift - 1) for the largest average lift among the week's switched-on flags
+    (lifts are not multiplied), rounded to 0.1 and never below 0. Labels: lift_table()'s
+    plain label of every switched-on flag whose lift is above 1, in flag order. (0.0, []) for a
+    week with no switched-on flag or when the lifts are unavailable. Not added to P10/P50/P90.
+    """
     on = [flag for flag, value in (flags or {}).items() if int(value or 0) == 1]
     if not on:
-        return 0.0
+        return 0.0, []
     try:
-        lifts = [lift for lift in (_flag_lift(flag, sub_category) for flag in on) if lift is not None]
+        lifts = {flag: _flag_lift(flag, sub_category) for flag in on}
     except Exception:  # holiday_effects missing or failing (no pack, bad calendar): no effect shown
-        return 0.0
+        return 0.0, []
+    lifts = {flag: lift for flag, lift in lifts.items() if lift is not None}
     if not lifts:
-        return 0.0
-    return round(p50 * max(max(lifts) - 1.0, 0.0), 1)
+        return 0.0, []
+    units = round(p50 * max(max(lifts.values()) - 1.0, 0.0), 1)
+    if units <= 0.0:
+        return units, []
+    names = _LIFT_CACHE.get("labels", {})
+    return units, [names[flag] for flag, lift in lifts.items() if lift > 1.0 and flag in names]
+
+
+def _holiday_units(p50: float, flags: dict, sub_category: str) -> float:
+    """Units part of _holiday_effect()."""
+    return _holiday_effect(p50, flags, sub_category)[0]
+
+
+def _week_holiday_names(names: list, labels: list[str]) -> list[str]:
+    """The calendar's names first, in order, then each flag label not already represented
+    (case-insensitive, also when a name contains the label, e.g. "Diwali"); no duplicates."""
+    out = [str(n) for n in names]
+    for label in labels:
+        if not any(label.lower() in name.lower() for name in out):
+            out.append(label)
+    return out
 
 
 def _drivers(bundle: dict, feature_rows: pd.DataFrame) -> list[dict]:
@@ -1395,11 +1424,13 @@ def predict_one(product: dict, use_holidays: bool | None = None) -> dict:
     for i, (start, row) in enumerate(zip(starts, preds.itertuples(index=False)), start=1):
         flags = week_flags(start)
         p50 = float(row.p50)
+        units, labels = _holiday_effect(p50, flags.get("flags", {}), clean["sub_category"])
         weeks.append({
             "week": i, "week_start": start,
             "p10": float(row.p10), "p50": p50, "p90": float(row.p90),
-            "holidays": list(flags["holidays"]),
-            "holiday_units": _holiday_units(p50, flags.get("flags", {}), clean["sub_category"]),
+            # Calendar names, then the plain label of any flag that lifted this week.
+            "holidays": _week_holiday_names(flags["holidays"], labels),
+            "holiday_units": units,
         })
     if not any(w["holidays"] for w in weeks) and _window_has_festive_week(starts):
         warnings.append(CALENDAR_NOT_LOADED)
