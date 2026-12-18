@@ -45,6 +45,12 @@ def _sample_product() -> dict:
     }
 
 
+def _require_data_csvs(*filenames: str) -> None:
+    for name in filenames:
+        if not (data_mod.DATA_DIR / name).is_file():
+            pytest.skip(f"{name} not present under data.DATA_DIR")
+
+
 def test_config_use_holiday_features_is_false():
     assert hasattr(config, "USE_HOLIDAY_FEATURES")
     assert config.USE_HOLIDAY_FEATURES is False
@@ -58,6 +64,7 @@ def test_product_record_has_exact_ten_keys():
 
 
 def test_catalog_get_options_contract():
+    _require_data_csvs("sku_attributes_history.csv")
     catalog = pytest.importorskip("catalog")
     sig = inspect.signature(catalog.get_options)
     required = [
@@ -120,6 +127,11 @@ def test_holiday_effects_week_flags_contract():
 
 
 def test_holiday_effects_lift_table_contract():
+    _require_data_csvs(
+        "sku_attributes_history.csv",
+        "weekly_sales_history.csv",
+        "holiday_calendar.csv",
+    )
     holiday_effects = pytest.importorskip("holiday_effects")
     sig = inspect.signature(holiday_effects.lift_table)
     required = [
@@ -133,6 +145,11 @@ def test_holiday_effects_lift_table_contract():
 
 
 def test_holiday_effects_lift_by_subcategory_contract():
+    _require_data_csvs(
+        "sku_attributes_history.csv",
+        "weekly_sales_history.csv",
+        "holiday_calendar.csv",
+    )
     holiday_effects = pytest.importorskip("holiday_effects")
     sig = inspect.signature(holiday_effects.lift_by_subcategory)
     params = list(sig.parameters)
