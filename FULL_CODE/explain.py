@@ -35,21 +35,38 @@ def plain_names(series: pd.Series) -> pd.Series:
 DRIVER_UNITS_COLUMNS = ["feature", "label", "units"]
 
 
-def driver_units(bundle, feature_rows) -> pd.DataFrame:
-    """Return SHAP driver units for the supplied feature rows (CONTRACTS.md 9.2).
-
-    Phase 0 STUB: fixed rows in the agreed shape, a DataFrame with feature, label and units
-    (summed over the 8 weeks), sorted by absolute units.
+def driver_units(bundle, feature_rows):
     """
-    rows = [
-        ("analogue_blend", "sales of similar past products", 2049.9),
-        ("sub_category_t_shirts", "being a t-shirt", 205.1),
-        ("brand_tier_private_label", "being private label", -50.7),
-        ("price_inr_scaled", "its price", -48.3),
-        ("launch_month_cos", "its launch month", 33.2),
-    ]
-    out = pd.DataFrame(rows, columns=DRIVER_UNITS_COLUMNS)
-    return out.reindex(out["units"].abs().sort_values(ascending=False).index).reset_index(drop=True)
+    Calculate SHAP driver contributions in demand units
+    for one product across its 8 forecast weeks.
+    """
+    model = bundle["models"][0.5]
+
+    explainer = shap.TreeExplainer(model)
+    shap_values = explainer.shap_values(feature_rows)
+
+    # Sum SHAP values across all 8 weeks.
+    # Multiply by 0.5 to match the existing explanation pipeline.
+    contributions = 0.5 * shap_values.sum(axis=0)
+
+    result = pd.DataFrame({
+        "feature": feature_rows.columns,
+        "label": [
+            PLAIN_NAMES.get(col, col.replace("_", " ").title())
+            for col in feature_rows.columns
+        ],
+        "units": contributions
+    })
+
+    # Sort by absolute contribution, highest first.
+    result = result.reindex(
+        result["units"].abs().sort_values(
+            ascending=False,
+            kind="mergesort"
+        ).index
+    ).reset_index(drop=True)
+
+    return result
 
 
 def explain_text(result):
