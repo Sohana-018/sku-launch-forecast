@@ -1181,3 +1181,46 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+# ---------------------------------------------------------------------------
+# v2 (CONTRACTS.md section 9.3). Owner: C. Phase 0 STUB: a fixed result in the
+# agreed shape, so B and D can build their pages before the real engine lands.
+# ---------------------------------------------------------------------------
+def predict_one(product: dict, use_holidays: bool | None = None) -> dict:
+    """Forecast one new product: 8 weekly P10/P50/P90 rows, totals, buy, look-alikes,
+    confidence, drivers and warnings."""
+    import catalog
+    import holiday_effects
+    import similarity
+    import uncertainty
+
+    clean, warnings = catalog.validate_product(product)
+    starts = pd.date_range(clean["launch_date"], periods=8, freq="7D").strftime("%Y-%m-%d")
+    p50s = [1500.0, 1350.0, 1200.0, 1050.0, 950.0, 850.0, 800.0, 602.0]
+    weeks = []
+    for i, (start, p50) in enumerate(zip(starts, p50s), start=1):
+        hol = holiday_effects.week_flags(start)["holidays"]
+        weeks.append({
+            "week": i, "week_start": start,
+            "p10": round(p50 * 0.72, 1), "p50": p50, "p90": round(p50 * 1.32, 1),
+            "holidays": hol, "holiday_units": round(p50 * 0.25, 1) if hol else 0.0,
+        })
+    total = {q: round(sum(w[q] for w in weeks), 1) for q in ("p10", "p50", "p90")}
+    return {
+        "product": clean,
+        "weeks": weeks,
+        "total": total,
+        "buy": {"qty": int(round(total["p50"] * 1.234)), "ratio": 1.234, "low_conf": False},
+        "neighbours": similarity.neighbours_for(clean),
+        "confidence": uncertainty.score_one(clean),
+        "drivers": [
+            {"feature": "analogue_blend", "label": "sales of similar past products", "units": 7102.0},
+            {"feature": "sub_category_t_shirts", "label": "being a t-shirt", "units": 205.0},
+            {"feature": "brand_tier_private_label", "label": "being private label", "units": -51.0},
+            {"feature": "price_z", "label": "its price", "units": -48.0},
+            {"feature": "launch_month", "label": "its launch month", "units": 33.0},
+        ],
+        "warnings": warnings,
+        "holiday_source": "average lift",
+    }
