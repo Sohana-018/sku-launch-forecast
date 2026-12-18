@@ -202,6 +202,9 @@ def build_plain_statement(
             f"though those {n_word} sold between {nbr_lo:,} and {nbr_hi:,} units"
         )
 
+    if str(driver_1_name or "").strip() == "analogue_blend":
+        return f"{conf_clause}. {sentence_1}"
+
     sentence_2 = f"{conf_clause}, and {_driver_clause(driver_1_name, driver_1_units)}."
     return f"{sentence_1} {sentence_2}"
 

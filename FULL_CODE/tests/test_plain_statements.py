@@ -107,7 +107,9 @@ def test_plain_statement_low_confidence_and_disagreement_wording():
         neighbours=[{**n, "units_8wk": 500.0} for n in disagreeing_nbrs],
         has_unseen=False,
     )
-    assert "low confidence" in low_distant.lower()
+    assert low_distant.startswith("We have low confidence because ")
+    assert "biggest pull" not in low_distant.lower()
+    assert "biggest lift" not in low_distant.lower()
     assert "far from past launches" in low_distant.lower()
     _assert_no_jargon(low_distant)
 
