@@ -1,0 +1,2 @@
+# Store CSVs with LF so Windows checkouts match the LF files the pipeline writes.
+*.csv text eol=lf

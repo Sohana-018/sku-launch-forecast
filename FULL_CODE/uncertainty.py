@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import sys
 
@@ -34,7 +35,10 @@ DEFAULT_LEAST_CONFIDENT_N = 10
 
 
 def _resolve_data_dir() -> Path:
-    for candidate in (ROOT / "data", ROOT / "pack" / "data", CODE_ROOT / "data"):
+    """R4_DATA first (as in run.py), then data/, pack/data/ and FULL_CODE/data/."""
+    candidates = [Path(os.environ["R4_DATA"])] if os.environ.get("R4_DATA") else []
+    candidates += [ROOT / "data", ROOT / "pack" / "data", CODE_ROOT / "data"]
+    for candidate in candidates:
         required = ("sku_attributes_history.csv", "weekly_sales_history.csv", "new_skus.csv")
         if all((candidate / name).exists() for name in required):
             return candidate
