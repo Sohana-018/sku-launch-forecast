@@ -6,15 +6,18 @@ import inspect
 from pathlib import Path
 import sys
 
+import pandas as pd
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import model as model_mod  # noqa: E402
 import similarity  # noqa: E402
 import ui_new_product  # noqa: E402
 import uncertainty  # noqa: E402
+from tests.pack_guard import resolve_pack_or_skip  # noqa: E402
 
 EXPECTED_PRODUCT_KEYS = (
     "sku_id",
@@ -28,6 +31,43 @@ EXPECTED_PRODUCT_KEYS = (
     "launch_month",
     "marketing_spend_flag",
 )
+
+
+def _fixture_bundle() -> dict:
+    """Build a tiny in-memory analogue bundle so contract checks run without the pack."""
+    hist_rows = []
+    curve_rows = []
+    for i in range(6):
+        sku_id = f"FIX-HIST-{i:02d}"
+        hist_rows.append(
+            {
+                "sku_id": sku_id,
+                "sku_name": f"Fixture Kurta {i} - Navy Blue",
+                "category": "apparel",
+                "sub_category": "kurtas",
+                "colour": "Navy Blue" if i < 4 else "Black",
+                "material": "Cotton",
+                "price_inr": 1099 + 100 * i,
+                "price_band": "mid",
+                "brand_tier": "national_brand",
+                "launch_month": (i % 12) + 1,
+                "marketing_spend_flag": i % 2,
+            }
+        )
+        for wk in range(1, 9):
+            curve_rows.append(
+                {
+                    "sku_id": sku_id,
+                    "week_number": wk,
+                    "national_units": float(100 + 20 * i + 5 * wk),
+                }
+            )
+    hist_df = pd.DataFrame(hist_rows)
+    curves_df = pd.DataFrame(curve_rows)
+    encoder = similarity.fit_encoder(hist_df)
+    pool = model_mod.build_analogue_pool(hist_df, curves_df, encoder=encoder)
+    pool["attrs"]["sku_name"] = hist_df["sku_name"].to_numpy()
+    return {"pool": pool, "encoder": encoder, "settings": {"k": 5}}
 
 
 def _sample_product() -> dict:
@@ -55,7 +95,11 @@ def test_neighbours_for_signature_and_return_contract():
     sig = inspect.signature(similarity.neighbours_for)
     assert list(sig.parameters) == ["product_row", "bundle"]
 
-    rows = similarity.neighbours_for(_sample_product(), bundle={})
+    try:
+        rows = similarity.neighbours_for(_sample_product(), bundle=_fixture_bundle())
+    except FileNotFoundError:
+        resolve_pack_or_skip()
+        rows = similarity.neighbours_for(_sample_product(), bundle={})
     assert isinstance(rows, list)
     assert len(rows) == 5
 
@@ -70,7 +114,11 @@ def test_neighbours_for_signature_and_return_contract():
 
 
 def test_neighbours_for_exact_keys_and_types():
-    rows = similarity.neighbours_for(_sample_product(), {})
+    try:
+        rows = similarity.neighbours_for(_sample_product(), _fixture_bundle())
+    except FileNotFoundError:
+        resolve_pack_or_skip()
+        rows = similarity.neighbours_for(_sample_product(), {})
     assert isinstance(rows, list)
     assert len(rows) == 5
     expected_keys = {"sku_id", "sku_name", "distance", "units_8wk"}
@@ -87,7 +135,11 @@ def test_score_one_signature_and_return_contract():
     sig = inspect.signature(uncertainty.score_one)
     assert list(sig.parameters) == ["product_row", "prediction", "bundle"]
 
-    result = uncertainty.score_one(_sample_product(), prediction={}, bundle={})
+    try:
+        result = uncertainty.score_one(_sample_product(), prediction={}, bundle=_fixture_bundle())
+    except FileNotFoundError:
+        resolve_pack_or_skip()
+        result = uncertainty.score_one(_sample_product(), prediction={}, bundle={})
     assert isinstance(result, dict)
     assert {"score", "level", "reasons"}.issubset(result.keys())
     assert set(result.keys()).issubset({"score", "level", "reasons", "rank"})
@@ -106,7 +158,11 @@ def test_score_one_signature_and_return_contract():
 
 
 def test_score_one_exact_keys_and_types():
-    result = uncertainty.score_one(_sample_product(), {}, {})
+    try:
+        result = uncertainty.score_one(_sample_product(), {}, _fixture_bundle())
+    except FileNotFoundError:
+        resolve_pack_or_skip()
+        result = uncertainty.score_one(_sample_product(), {}, {})
     assert isinstance(result, dict)
     assert {"score", "level", "reasons"}.issubset(result.keys())
     assert set(result.keys()).issubset({"score", "level", "reasons", "rank"})

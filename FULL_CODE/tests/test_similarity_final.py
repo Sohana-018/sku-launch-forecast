@@ -12,6 +12,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import similarity  # noqa: E402
+from tests.pack_guard import resolve_pack_or_skip  # noqa: E402
 
 
 @pytest.mark.parametrize(
@@ -423,11 +424,10 @@ def test_fit_encoder_zero_std_single_row_and_unseen_subcategory():
 
 
 def test_neighbours_for_matches_batch_on_ten_pack_skus_and_unseen():
+    ddir = resolve_pack_or_skip()
     import data as data_mod
     import model as model_mod
     import predict as predict_mod
-
-    ddir = data_mod.resolve_data_dir()
     raw_h = pd.read_csv(ddir / "sku_attributes_history.csv", dtype={"sku_id": str})
     raw_h["sku_id"] = raw_h["sku_id"].astype(str).str.strip()
     sku_name_map = dict(zip(raw_h["sku_id"], raw_h["sku_name"].astype(str).str.strip()))

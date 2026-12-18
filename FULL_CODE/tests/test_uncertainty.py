@@ -12,6 +12,7 @@ if str(ROOT) not in sys.path:
 
 import config  # noqa: E402
 import uncertainty  # noqa: E402
+from tests.pack_guard import resolve_pack_or_skip  # noqa: E402
 
 CLUSTERS = ["CL-1", "CL-2", "CL-3", "CL-4", "CL-5", "CL-6"]
 
@@ -368,11 +369,10 @@ def test_unseen_gt_zero_always_included_in_reasons():
 
 
 def test_score_one_matches_batch_ranking_and_least_confident_10():
+    ddir = resolve_pack_or_skip()
     import data as data_mod
     import model as model_mod
     import predict as predict_mod
-
-    ddir = data_mod.resolve_data_dir()
     raw_h = pd.read_csv(ddir / "sku_attributes_history.csv", dtype={"sku_id": str})
     raw_h["sku_id"] = raw_h["sku_id"].astype(str).str.strip()
     sales = pd.read_csv(ddir / "weekly_sales_history.csv", dtype={"sku_id": str})

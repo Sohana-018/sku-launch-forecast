@@ -189,10 +189,10 @@ cd FULL_CODE
 python -m pytest -q
 ```
 
-Expected result (**200 tests collected**, about 6–7 minutes):
+Expected result (**209 tests collected**, about 6–7 minutes):
 
-- **With the pack present:** **197 passed, 3 failed**, 0 skipped. The 3 known failures: `tests/test_holiday_effects.py::test_lift_table_diwali_and_festive_lifts` (`holiday_effects.lift_table()` returns `1.3561` for Diwali and `1.2610` for festive sale vs `1.28 ± 0.05` and `1.18 ± 0.05`); `tests/test_predict_one.py::test_predict_one_falls_back_without_catalog_and_holiday_effects`; and `tests/test_predict_one.py::test_predict_one_drivers_are_labelled_placeholders_while_driver_units_is_a_stub` (it expects placeholder drivers, but `explain.driver_units()` is now real).
-- **Without the pack (`R4_DATA` unset and no data folder):** **163 passed, 20 skipped, 17 failed**. Most tests build small synthetic datasets in temporary folders (`test_app.py` and `test_explain.py` need only the committed outputs in `FULL_CODE/`). The 20 pack-dependent tests in `test_catalog.py`, `test_contracts_v2.py` and `test_holiday_effects.py` skip when the pack is absent. The 17 failures are tests that read the pack's history without skipping: 8 in `test_predict_one.py`, 4 in `test_new_product_contracts.py`, 3 in `test_new_product_tab.py`, 1 in `test_similarity_final.py` and 1 in `test_uncertainty.py`; they fail with `FileNotFoundError`.
+- **With the pack present:** **206 passed, 3 failed**, 0 skipped. The 3 known failures: `tests/test_holiday_effects.py::test_lift_table_diwali_and_festive_lifts` (`holiday_effects.lift_table()` returns `1.3561` for Diwali and `1.2610` for festive sale vs `1.28 ± 0.05` and `1.18 ± 0.05`); `tests/test_predict_one.py::test_predict_one_falls_back_without_catalog_and_holiday_effects`; and `tests/test_predict_one.py::test_predict_one_drivers_are_labelled_placeholders_while_driver_units_is_a_stub` (it expects placeholder drivers, but `explain.driver_units()` is now real).
+- **Without the pack (`R4_DATA` unset and no data folder):** most tests build small synthetic datasets in temporary folders (`test_app.py` and `test_explain.py` need only the committed outputs in `FULL_CODE/`). The 20 pack-dependent tests in `test_catalog.py`, `test_contracts_v2.py` and `test_holiday_effects.py` skip when the pack is absent. Tests that read the pack's history without skipping (in `test_predict_one.py`, `test_new_product_contracts.py`, `test_new_product_tab.py`, `test_similarity_final.py` and `test_uncertainty.py`) fail with `FileNotFoundError`.
 
 The test configuration is pytest's default; there is no `pytest.ini` or `conftest.py`.
 
@@ -210,7 +210,7 @@ The test configuration is pytest's default; there is no `pytest.ini` or `conftes
 | `test_similarity_baseline.py` | 7 | Locks the earlier baseline similarity behaviour |
 | `test_uncertainty.py` | 8 | Unsure-score components and reasons |
 | `test_new_product_contracts.py` | 6 | v2 `neighbours_for`, `score_one`, and `render_new_product_tab` Phase 0 contracts |
-| `test_explain.py` | 22 | SHAP driver units, plain feature labels, plain-language statements (rounding, reasons, confidence, buy, holiday week, missing keys) |
+| `test_explain.py` | 31 | SHAP driver units, plain feature labels, plain-language statements (rounding, reasons, confidence, buy, holiday week, missing keys) |
 | `test_app.py` | 4 | Streamlit app renders the five tabs without errors, headline and accuracy numbers match the committed outputs, no raw column names visible, override saves |
 | `test_new_product_tab.py` | 4 | New product form: launch Mondays, product building, render and submit |
 | `test_data_dir_lookup.py` | 4 | `R4_DATA` lookup order in `uncertainty.py`, `validate_uncertainty.py` and both `check_neighbours.py` scripts |
@@ -372,7 +372,7 @@ MIT, copyright 2026 IdeaVerse. See `LICENSE`.
 
 - **A full run rewrites the committed artifacts** with a new run id and timestamp. The predictions are unchanged. Use `--from-artifacts` to leave the repo clean.
 - **Data lookup still differs in two places.** `app.py` uses `R4_DATA` even when that folder is incomplete, and `compare_models.py` reads `pack/data/dev_truth.csv` unless given `--truth`. All other scripts follow the order in section 2.
-- **The tests take 6–7 minutes** across 200 tests; the pack-dependent v2 tests in `test_catalog.py`, `test_contracts_v2.py`, and `test_holiday_effects.py` skip when the pack is absent.
+- **The tests take 6–7 minutes** across 209 tests; the pack-dependent v2 tests in `test_catalog.py`, `test_contracts_v2.py`, and `test_holiday_effects.py` skip when the pack is absent.
 
 **Next steps**
 
