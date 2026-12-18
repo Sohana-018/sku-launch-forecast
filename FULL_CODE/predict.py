@@ -1215,15 +1215,11 @@ PRODUCT_REQUIRED_KEYS = (
 )
 LAUNCH_DATE_REQUIRED = "launch_date is required to forecast: pick a launch Monday"
 CALENDAR_NOT_LOADED = "Holiday calendar not loaded; holiday effects not shown"
-DRIVER_COLUMNS = ("feature", "label", "units")
-# Placeholder drivers, used only while explain.driver_units() is a Phase 0 stub.
-PLACEHOLDER_DRIVERS = (
-    ("analogue_blend", "placeholder: sales of similar past products", 0.0),
-    ("sub_category", "placeholder: its sub-category", 0.0),
-    ("brand_tier", "placeholder: its brand tier", 0.0),
-    ("price_inr_scaled", "placeholder: its price", 0.0),
-    ("launch_month", "placeholder: its launch month", 0.0),
-)
+N_DRIVERS = 5
+# Average holiday lifts from holiday_effects, loaded on first use and kept for the process:
+# "overall" -> {flag: lift} from lift_table(); "by_sub" -> {flag: {sub_category: lift}} from
+# lift_by_subcategory(flag), filled one flag at a time as weeks need it.
+_LIFT_CACHE: dict[str, dict] = {}
 _BUNDLE_CACHE: dict[str, object] = {}  # empty until the first predict_one() call
 
 
@@ -1298,33 +1294,64 @@ def _buy(p50_total: float, is_low_conf: bool, buy_ratios: dict) -> dict:
     return {"qty": int(np.round(ratio * p50_total)), "ratio": ratio, "low_conf": bool(is_low_conf)}
 
 
-def _drivers(bundle: dict, feature_rows: pd.DataFrame) -> tuple[list[dict], bool]:
-    """Top 5 drivers from explain.driver_units(); (drivers, is_real).
+def _finite_lifts(keys, lifts) -> dict[str, float]:
+    """{key: lift} for the finite lifts only."""
+    out = {}
+    for key, lift in zip(keys, lifts):
+        val = pd.to_numeric(lift, errors="coerce")
+        if pd.notna(val) and np.isfinite(val):
+            out[str(key)] = float(val)
+    return out
 
-    driver_units() is still a Phase 0 stub on main: it returns fixed rows whatever the product.
-    Output that is empty, not contract-shaped, or unchanged when the feature rows change cannot
-    be per-product SHAP, so PLACEHOLDER_DRIVERS (labelled "placeholder") are used instead.
-    """
-    placeholder = [dict(zip(DRIVER_COLUMNS, row)) for row in PLACEHOLDER_DRIVERS]
+
+def _flag_lift(flag: str, sub_category: str) -> float | None:
+    """Average lift for one holiday flag: this sub-category's lift from
+    holiday_effects.lift_by_subcategory() if present and finite, else the overall lift from
+    holiday_effects.lift_table(); None if neither exists. Raises if holiday_effects fails."""
+    import holiday_effects
+
+    if "overall" not in _LIFT_CACHE:
+        table = holiday_effects.lift_table()
+        _LIFT_CACHE["overall"] = _finite_lifts(table["flag"], table["lift"])
+        _LIFT_CACHE["by_sub"] = {}
+    by_sub = _LIFT_CACHE["by_sub"]
+    if flag not in by_sub:
+        sub_df = holiday_effects.lift_by_subcategory(flag)
+        by_sub[flag] = _finite_lifts(sub_df["sub_category"], sub_df["lift"])
+    lift = by_sub[flag].get(str(sub_category).strip().lower())
+    return lift if lift is not None else _LIFT_CACHE["overall"].get(flag)
+
+
+def _holiday_units(p50: float, flags: dict, sub_category: str) -> float:
+    """Explanatory holiday uplift for one week: P50 x (lift - 1) for the largest average lift
+    among the week's switched-on flags (lifts are not multiplied), rounded to 0.1 and never
+    below 0. 0.0 for a week with no switched-on flag or when the lifts are unavailable.
+    Not added to P10/P50/P90."""
+    on = [flag for flag, value in (flags or {}).items() if int(value or 0) == 1]
+    if not on:
+        return 0.0
+    try:
+        lifts = [lift for lift in (_flag_lift(flag, sub_category) for flag in on) if lift is not None]
+    except Exception:  # holiday_effects missing or failing (no pack, bad calendar): no effect shown
+        return 0.0
+    if not lifts:
+        return 0.0
+    return round(p50 * max(max(lifts) - 1.0, 0.0), 1)
+
+
+def _drivers(bundle: dict, feature_rows: pd.DataFrame) -> list[dict]:
+    """Top 5 drivers from explain.driver_units() as {feature, label, units} dicts; [] if explain
+    can't be imported or fails (CONTRACTS.md 9.3 allows it; explain_text fills in reasons)."""
     try:
         import explain
 
         out = explain.driver_units(bundle, feature_rows)
-    except ImportError:
-        return placeholder, False
-    if not isinstance(out, pd.DataFrame) or out.empty or list(out.columns)[:3] != list(DRIVER_COLUMNS):
-        return placeholder, False
-    try:
-        probe = explain.driver_units(bundle, feature_rows * 0.0)
-        if isinstance(probe, pd.DataFrame) and probe.equals(out):
-            return placeholder, False  # ignores its input: still the stub
+        return [
+            {"feature": str(r.feature), "label": str(r.label), "units": float(r.units)}
+            for r in out.head(N_DRIVERS).itertuples(index=False)
+        ]
     except Exception:
-        pass  # a real implementation may reject the probe; that is not a stub signal
-    top = out.head(5)
-    return [
-        {"feature": str(r.feature), "label": str(r.label), "units": float(r.units)}
-        for r in top.itertuples(index=False)
-    ], True
+        return []
 
 
 def predict_one(product: dict, use_holidays: bool | None = None) -> dict:
@@ -1366,14 +1393,13 @@ def predict_one(product: dict, use_holidays: bool | None = None) -> dict:
     starts = pd.date_range(clean["launch_date"], periods=HORIZON, freq="7D").strftime("%Y-%m-%d")
     weeks = []
     for i, (start, row) in enumerate(zip(starts, preds.itertuples(index=False)), start=1):
-        hol = list(week_flags(start)["holidays"])
+        flags = week_flags(start)
         p50 = float(row.p50)
         weeks.append({
             "week": i, "week_start": start,
             "p10": float(row.p10), "p50": p50, "p90": float(row.p90),
-            "holidays": hol,
-            # PLACEHOLDER until Phase 2: a flat 25% of P50 in holiday weeks, not a model output.
-            "holiday_units": round(p50 * 0.25, 1) if hol else 0.0,
+            "holidays": list(flags["holidays"]),
+            "holiday_units": _holiday_units(p50, flags.get("flags", {}), clean["sub_category"]),
         })
     if not any(w["holidays"] for w in weeks) and _window_has_festive_week(starts):
         warnings.append(CALENDAR_NOT_LOADED)
@@ -1386,7 +1412,7 @@ def predict_one(product: dict, use_holidays: bool | None = None) -> dict:
         "weeks": weeks, "total": total, "is_low_conf": is_low_conf,
         "has_unseen": bool(first["has_unseen"]), "mean_dist": float(first["mean_dist"]),
     }
-    drivers, _ = _drivers(bundle, feature_rows)
+    drivers = _drivers(bundle, feature_rows)
     return {
         "product": clean,
         "weeks": weeks,

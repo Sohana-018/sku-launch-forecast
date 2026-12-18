@@ -159,7 +159,7 @@ Every function below exists from Phase 0 as a stub with this exact signature and
 A signature changes only at a stand-up with all four, and the change is written here the same hour.
 
 **Protected numbers (Phase 0):** primary score 0.6747 on the 107 dev SKUs; all tests passing;
-`submission/R4_predictions.csv` SHA-256 = `<paste the output of: python -c "import hashlib;print(hashlib.sha256(open('../submission/R4_predictions.csv','rb').read()).hexdigest())">`.
+`submission/R4_predictions.csv` SHA-256 = `69e8cd66b2d9a4b91745a491329134c5681359e2831e17cd5d469d1e499fdc44`.
 
 ### 9.1 The product record
 
@@ -228,3 +228,7 @@ Rules: `0 <= p10 <= p50 <= p90` every week; no NaN or inf; `buy.qty` is a whole 
 
 - `score_one(product_row, prediction, bundle)`: `prediction` is a dict with `weeks`, `total`, `is_low_conf`, `has_unseen` and `mean_dist` for that one product, taken from `predict_with_details()`.
 - `driver_units(bundle, feature_rows)`: `feature_rows` is the model's 8-row feature table for one product, with columns equal to `bundle["feature_columns"]`.
+
+### 9.6 Gate 2 decision (Sat 19 Dec)
+
+The holiday-features model was not built in time, so the experiment was not run. The model and submission stay frozen (USE_HOLIDAY_FEATURES = False). predict_one reports holiday_units = P50 x (lift - 1) from holiday_effects average lifts (sub-category lift when available, else overall; largest lift when several holidays share a week), as an explanation only. It is not added to P10/P50/P90.

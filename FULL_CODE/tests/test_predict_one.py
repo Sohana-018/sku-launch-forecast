@@ -12,6 +12,7 @@ import pytest
 import pandas as pd
 
 import data as data_mod
+from pack_guard import resolve_pack_or_skip
 import predict
 import run as run_mod
 
@@ -176,12 +177,140 @@ def test_gate1_predict_one_matches_batch_for_all_150_skus():
         assert worst[key] <= GATE1_TOL, (key, worst[key])
 
 
-def test_predict_one_drivers_are_labelled_placeholders_while_driver_units_is_a_stub():
-    result = predict.predict_one(PRODUCT)
-    drivers = result["drivers"]
-    assert len(drivers) == 5
-    import explain
+def test_predict_one_drivers_are_real_and_match_explanations():
+    pack_dir = resolve_pack_or_skip()
+    new_skus = pd.read_csv(pack_dir / "new_skus.csv").head(3)
+    expl = pd.read_csv(CODE_ROOT / "explanations.csv", dtype={"sku_id": str}).set_index("sku_id")
+    for record in new_skus.to_dict("records"):
+        drivers = predict.predict_one(record)["drivers"]
+        assert len(drivers) == 5
+        assert not any(d["label"].lower().startswith("placeholder") for d in drivers)
+        row = expl.loc[record["sku_id"]]
+        for i, driver in enumerate(drivers, start=1):
+            assert driver["feature"] == row[f"driver_{i}_name"]
+            assert abs(driver["units"] - float(row[f"driver_{i}_units"])) <= 1e-6
 
-    stub = explain.driver_units(None, None)
-    if stub.equals(explain.driver_units(None, pd.DataFrame())):  # still the Phase 0 stub
-        assert all(d["label"].startswith("placeholder:") for d in drivers)
+
+# ---------------------------------------------------------------------------
+# holiday_units from holiday_effects average lifts (monkeypatched: no pack needed for the lifts)
+# ---------------------------------------------------------------------------
+LIFTS_OVERALL = {"diwali_week_flag": 1.30, "festive_sale_flag": 1.20, "wedding_season_flag": 1.10,
+                 "eoss_sale_flag": 0.90, "has_national_holiday": 1.05}
+LIFTS_KURTAS = {"festive_sale_flag": 1.50, "wedding_season_flag": 1.15, "eoss_sale_flag": 0.80,
+                "has_national_holiday": float("nan")}  # no kurtas row for diwali_week_flag
+# Weeks of PRODUCT (launch 2026-07-06): week 1 Diwali only, week 2 festive + wedding,
+# week 3 end-of-season sale (lift < 1), week 4 national holiday (kurtas lift is NaN), rest none.
+FAKE_WEEK_FLAGS = {
+    "2026-07-06": ({"diwali_week_flag": 1}, ["Diwali"]),
+    "2026-07-13": ({"festive_sale_flag": 1, "wedding_season_flag": 1}, ["Festive Sale"]),
+    "2026-07-20": ({"eoss_sale_flag": 1}, []),
+    "2026-07-27": ({"has_national_holiday": 1}, ["Test Day"]),
+}
+
+
+@pytest.fixture
+def fake_holidays(monkeypatch):
+    """Replace holiday_effects' calendar and lift functions; count lift_table() calls."""
+    import holiday_effects
+
+    calls = {"lift_table": 0, "lift_by_subcategory": 0}
+    flag_names = tuple(LIFTS_OVERALL)
+
+    def week_flags(week_start):
+        on, names = FAKE_WEEK_FLAGS.get(str(pd.Timestamp(week_start).date()), ({}, []))
+        return {"flags": {f: int(on.get(f, 0)) for f in flag_names}, "holidays": list(names)}
+
+    def lift_table():
+        calls["lift_table"] += 1
+        return pd.DataFrame({"flag": list(LIFTS_OVERALL), "label": list(LIFTS_OVERALL), "lift": list(LIFTS_OVERALL.values())})
+
+    def lift_by_subcategory(flag):
+        calls["lift_by_subcategory"] += 1
+        rows = [("t_shirts", 2.0)] + ([("kurtas", LIFTS_KURTAS[flag])] if flag in LIFTS_KURTAS else [])
+        return pd.DataFrame(rows, columns=["sub_category", "lift"])
+
+    monkeypatch.setattr(holiday_effects, "week_flags", week_flags)
+    monkeypatch.setattr(holiday_effects, "lift_table", lift_table)
+    monkeypatch.setattr(holiday_effects, "lift_by_subcategory", lift_by_subcategory)
+    monkeypatch.setattr(predict, "_LIFT_CACHE", {})
+    return calls
+
+
+def test_holiday_units_uses_subcategory_lift_else_overall(fake_holidays):
+    # festive_sale_flag has a kurtas lift (1.50); diwali_week_flag does not, so overall 1.30
+    assert predict._holiday_units(400.0, {"festive_sale_flag": 1}, "kurtas") == round(400.0 * 0.50, 1)
+    assert predict._holiday_units(400.0, {"diwali_week_flag": 1}, "kurtas") == round(400.0 * 0.30, 1)
+    # a NaN sub-category lift falls back to the overall lift
+    assert predict._holiday_units(333.3, {"has_national_holiday": 1}, "kurtas") == round(333.3 * 0.05, 1)
+    assert predict._holiday_units(400.0, {"festive_sale_flag": 0}, "kurtas") == 0.0
+
+
+def test_holiday_units_takes_the_largest_lift_not_the_product(fake_holidays):
+    out = predict._holiday_units(400.0, {"festive_sale_flag": 1, "wedding_season_flag": 1}, "kurtas")
+    assert out == round(400.0 * (1.50 - 1.0), 1)
+    assert out != round(400.0 * (1.50 * 1.15 - 1.0), 1)
+
+
+def test_holiday_units_is_zero_for_a_lift_below_one(fake_holidays):
+    assert predict._holiday_units(400.0, {"eoss_sale_flag": 1}, "kurtas") == 0.0
+
+
+def test_holiday_units_is_zero_when_lifts_are_unavailable(fake_holidays, monkeypatch):
+    import holiday_effects
+
+    monkeypatch.setattr(holiday_effects, "lift_table", lambda: (_ for _ in ()).throw(FileNotFoundError("no pack")))
+    assert predict._holiday_units(400.0, {"diwali_week_flag": 1}, "kurtas") == 0.0
+    monkeypatch.setitem(sys.modules, "holiday_effects", None)  # import holiday_effects -> ImportError
+    monkeypatch.setattr(predict, "_LIFT_CACHE", {})
+    assert predict._holiday_units(400.0, {"diwali_week_flag": 1}, "kurtas") == 0.0
+
+
+def test_predict_one_holiday_units_from_average_lift(fake_holidays):
+    resolve_pack_or_skip()
+    result = predict.predict_one(PRODUCT)
+    weeks = result["weeks"]
+    assert result["holiday_source"] == "average lift"
+    assert weeks[0]["holidays"] == ["Diwali"]
+    assert weeks[0]["holiday_units"] == round(weeks[0]["p50"] * (1.30 - 1.0), 1)  # overall lift
+    assert weeks[1]["holiday_units"] == round(weeks[1]["p50"] * (1.50 - 1.0), 1)  # largest, kurtas
+    assert weeks[2]["holiday_units"] == 0.0  # lift < 1
+    assert weeks[3]["holiday_units"] == round(weeks[3]["p50"] * (1.05 - 1.0), 1)  # NaN sub lift -> overall
+    assert all(w["holiday_units"] == 0.0 for w in weeks[4:])
+
+
+def test_predict_one_survives_lift_table_raising(fake_holidays, monkeypatch):
+    resolve_pack_or_skip()
+    import holiday_effects
+
+    def broken():
+        raise ValueError("bad calendar")
+
+    monkeypatch.setattr(holiday_effects, "lift_table", broken)
+    result = predict.predict_one(PRODUCT)
+    _assert_contract_shape(result)
+    assert all(w["holiday_units"] == 0.0 for w in result["weeks"])
+    assert result["weeks"][0]["holidays"] == ["Diwali"]  # names still come from week_flags
+
+
+def test_holiday_units_do_not_change_the_forecast(fake_holidays, monkeypatch):
+    resolve_pack_or_skip()
+    with_effect = predict.predict_one(PRODUCT)
+    assert any(w["holiday_units"] > 0 for w in with_effect["weeks"])
+    import holiday_effects
+
+    monkeypatch.setattr(holiday_effects, "lift_table", lambda: (_ for _ in ()).throw(RuntimeError("off")))
+    monkeypatch.setattr(predict, "_LIFT_CACHE", {})
+    without = predict.predict_one(PRODUCT)
+    assert all(w["holiday_units"] == 0.0 for w in without["weeks"])
+    for a, b in zip(with_effect["weeks"], without["weeks"]):
+        assert (a["p10"], a["p50"], a["p90"]) == (b["p10"], b["p50"], b["p90"])
+    assert with_effect["total"] == without["total"]
+    assert with_effect["buy"] == without["buy"]
+
+
+def test_lift_table_is_loaded_once_across_predict_one_calls(fake_holidays):
+    resolve_pack_or_skip()
+    predict.predict_one(PRODUCT)
+    predict.predict_one({**PRODUCT, "launch_date": "2026-07-13", "launch_month": 7})
+    assert fake_holidays["lift_table"] == 1
+    assert fake_holidays["lift_by_subcategory"] <= len(LIFTS_OVERALL)  # each flag at most once
