@@ -6,6 +6,7 @@ from collections.abc import Mapping
 import datetime as dt
 import math
 
+import altair as alt
 import pandas as pd
 import streamlit as st
 
@@ -15,7 +16,7 @@ import predict
 try:
     import ui_theme
 except ImportError:
-    ui_theme = None  # TODO(D): style with ui_theme.card() and ui_theme.metric_row() when available
+    ui_theme = None
 
 OTHER_OPTION = "Other (type it)"
 BRAND_TIERS = ("private_label", "national_brand", "premium_brand")
@@ -172,25 +173,110 @@ def _render_summary_metrics(total: Mapping[str, object], buy: Mapping[str, objec
             col.metric(m["label"], m["value"], delta=m.get("delta"))
 
 
+def _render_statements(result: Mapping[str, object]) -> None:
+    """explain.explain_text() sentences in a "What to expect" box; skipped silently if explain
+    can't be imported or fails."""
+    try:
+        import explain
+
+        text = explain.explain_text(result)
+        statements = [text["headline"], text["range"], *text["reasons"], text["confidence"], text["buy"], text["holiday"]]
+    except Exception:
+        return
+    if ui_theme is not None:
+        ui_theme.statement_block("What to expect", statements)
+    else:
+        st.markdown("### What to expect")
+        for statement in statements:
+            if statement:
+                st.write(statement)
+
+
+def _week_start_label(value: object) -> str:
+    day = pd.to_datetime(value, errors="coerce")
+    return "" if pd.isna(day) else day.strftime("%d %b %Y")
+
+
+def _weekly_chart(weeks_data: object) -> alt.LayerChart | None:
+    """Week-by-week expected units with the likely range (P10-P90 band, P50 line) and holiday
+    weeks shaded, in the style of app.py's _weekly_chart (not imported: app imports this module).
+    None when there are no weeks."""
+    weeks = pd.DataFrame(list(weeks_data or []))
+    if weeks.empty or not {"week", "p10", "p50", "p90"} <= set(weeks.columns):
+        return None
+    weeks["Week"] = weeks["week"].map(lambda n: f"Week {int(n)}")
+    weeks["Week starting"] = weeks["week_start"].map(_week_start_label) if "week_start" in weeks.columns else ""
+    holidays = weeks["holidays"] if "holidays" in weeks.columns else pd.Series([[]] * len(weeks))
+    weeks["Holidays"] = holidays.map(lambda h: ", ".join(str(n) for n in (h or [])))
+    x = alt.X("Week:O", sort=list(weeks["Week"]), title="Week after launch")
+    tooltip = [
+        alt.Tooltip("Week:O", title="Week"),
+        alt.Tooltip("Week starting:N", title="Week starting"),
+        alt.Tooltip("p50:Q", title="Expected units", format=",.0f"),
+        alt.Tooltip("p10:Q", title="Low estimate", format=",.0f"),
+        alt.Tooltip("p90:Q", title="High estimate", format=",.0f"),
+        alt.Tooltip("Holidays:N", title="Holidays"),
+    ]
+    layers = []
+    hol = weeks[weeks["Holidays"] != ""]
+    if not hol.empty:
+        layers.append(
+            alt.Chart(hol).mark_rect(opacity=0.18, color="#f59e0b").encode(x=x, tooltip=tooltip)
+        )
+        layers.append(
+            alt.Chart(hol).mark_text(baseline="top", dy=4, color="#f59e0b", fontWeight="bold").encode(
+                x=x, y=alt.value(0), text="Holidays:N"
+            )
+        )
+    layers.append(
+        alt.Chart(weeks).mark_area(opacity=0.22, color="#3b82f6").encode(
+            x=x, y=alt.Y("p10:Q", title="Units"), y2="p90:Q", tooltip=tooltip
+        )
+    )
+    layers.append(
+        alt.Chart(weeks).mark_line(point=True, strokeWidth=2.5, color="#2563eb").encode(
+            x=x, y="p50:Q", tooltip=tooltip
+        )
+    )
+    return alt.layer(*layers).properties(height=300)
+
+
+def _similarity_labels(distances: list[float]) -> list[str]:
+    """Plain closeness per neighbour: Very close / Close / Loose by distance tertiles across the
+    rows; when all distances are equal, by fixed thresholds (< 0.5, < 1.0)."""
+    values = pd.Series(distances, dtype=float)
+    if values.nunique(dropna=True) <= 1:
+        return ["Very close" if d < 0.5 else "Close" if d < 1.0 else "Loose" for d in values]
+    low, high = values.quantile(1 / 3), values.quantile(2 / 3)
+    return ["Very close" if d <= low else "Close" if d <= high else "Loose" for d in values]
+
+
 def _render_result(result: Mapping[str, object]) -> None:
-    """Render warnings, forecast summary, and 5 look-alike past products."""
+    """Render warnings, plain statements, forecast summary, weekly chart and 5 look-alike past products."""
     for warning_text in result.get("warnings", ()):
         st.warning(str(warning_text))
 
+    _render_statements(result)
     _render_summary_metrics(result["total"], result["buy"], result["confidence"])  # type: ignore[arg-type]
 
-    neighbours = result.get("neighbours", ())
+    chart = _weekly_chart(result.get("weeks"))
+    if chart is not None:
+        st.markdown("#### Week by week")
+        st.altair_chart(chart, width="stretch")
+
+    neighbours = list(result.get("neighbours", ()) or ())
     if neighbours:
         st.markdown("#### Five closest past products")
+        labels = _similarity_labels([float(row["distance"]) for row in neighbours])
         nbr_df = pd.DataFrame(
             [
                 {
                     "SKU": str(row["sku_id"]),
                     "Product": str(row["sku_name"]),
-                    "Distance": round(float(row["distance"]), 3),
+                    "Similarity": label,
                     "8-week units": round(float(row["units_8wk"]), 0),
                 }
-                for row in neighbours
+                for row, label in zip(neighbours, labels)
             ]
         )
         st.dataframe(nbr_df, width="stretch", hide_index=True)

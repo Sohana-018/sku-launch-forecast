@@ -104,6 +104,47 @@ def test_allowed_mondays_filters_strictly_to_window_mondays():
     assert all(d.weekday() == 0 and first_monday <= d <= last_monday for d in pack_mondays)
 
 
+def test_similarity_labels_use_tertiles_or_fixed_thresholds():
+    assert ui_new_product._similarity_labels([0.2, 0.4, 0.6, 0.8, 1.0]) == [
+        "Very close", "Very close", "Close", "Loose", "Loose",
+    ]
+    assert ui_new_product._similarity_labels([0.3] * 5) == ["Very close"] * 5
+    assert ui_new_product._similarity_labels([0.7] * 5) == ["Close"] * 5
+    assert ui_new_product._similarity_labels([1.2] * 5) == ["Loose"] * 5
+
+
+def _visible_text(at: AppTest) -> list[str]:
+    texts = [
+        *(str(x.value) for x in at.markdown),
+        *(str(x.value) for x in at.caption),
+        *(str(x.value) for x in at.warning),
+        *(str(x.value) for x in at.info),
+        *(str(m.label) for m in at.metric),
+        *(str(m.value) for m in at.metric),
+    ]
+    for frame in at.dataframe:
+        texts.extend(str(c) for c in frame.value.columns)
+        texts.extend(str(v) for v in frame.value.astype(str).to_numpy().ravel())
+    return texts
+
+
+def test_new_product_submit_shows_statements_and_weekly_chart():
+    resolve_pack_or_skip()
+    script = "import ui_new_product\nui_new_product.render_new_product_tab()\n"
+    at = AppTest.from_string(script, default_timeout=180).run()
+    at.button(key="new_prod_submit").click().run()
+    assert not at.exception, at.exception
+    assert not at.error, [e.value for e in at.error]
+    texts = _visible_text(at)
+    assert any("What to expect" in t for t in texts)
+    assert any(t.startswith("Expect about") for t in texts)
+    assert at.get("vega_lite_chart")  # week-by-week chart
+    assert not [t for t in texts if "p50" in t.lower()]
+    assert not [t for t in texts if "Distance" in t]
+    headers = [str(c) for frame in at.dataframe for c in frame.value.columns]
+    assert headers and not [h for h in headers if "_" in h]
+
+
 def test_new_product_tab_renders_and_handles_submit_and_value_error(monkeypatch: pytest.MonkeyPatch):
     resolve_pack_or_skip()
     import predict
@@ -156,7 +197,8 @@ def test_new_product_tab_renders_and_handles_submit_and_value_error(monkeypatch:
     assert metric_map["Expected 8-week demand"] == "1,200 units"
     assert metric_map["Recommended buy"] == "1,480 units"
     assert len(at.dataframe) == 1
-    assert list(at.dataframe[0].value.columns) == ["SKU", "Product", "Distance", "8-week units"]
+    assert list(at.dataframe[0].value.columns) == ["SKU", "Product", "Similarity", "8-week units"]
+    assert list(at.dataframe[0].value["Similarity"]) == ["Very close", "Very close", "Close", "Loose", "Loose"]
 
     # ValueError from predict_one renders as a friendly error banner instead of traceback
     monkeypatch.setattr(predict, "predict_one", lambda prod: (_ for _ in ()).throw(ValueError("Missing launch Monday")))
