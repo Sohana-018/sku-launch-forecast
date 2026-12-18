@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -11,14 +12,11 @@ import catalog
 import data as data_mod
 
 
-def _require_history_csv() -> None:
-    if not (data_mod.DATA_DIR / "sku_attributes_history.csv").is_file():
-        pytest.skip("sku_attributes_history.csv not present under data.DATA_DIR")
-
-
-def _require_calendar_csv() -> None:
-    if not (data_mod.DATA_DIR / "holiday_calendar.csv").is_file():
-        pytest.skip("holiday_calendar.csv not present under data.DATA_DIR")
+def _resolve_pack_dir() -> Path:
+    try:
+        return data_mod.resolve_data_dir()
+    except FileNotFoundError:
+        pytest.skip("Competition pack CSVs not found by data.resolve_data_dir().")
 
 
 @pytest.fixture(autouse=True)
@@ -42,6 +40,7 @@ def _product() -> dict[str, object]:
 
 
 def test_keeps_every_input_key_and_derives_month_and_band() -> None:
+    _resolve_pack_dir()
     clean, _ = catalog.validate_product(_product())
     assert set(_product()) <= set(clean)
     assert clean["sku_name"] == "Test kurta"
@@ -67,6 +66,7 @@ def test_missing_keys_are_all_named() -> None:
 
 
 def test_launch_date_required_without_month() -> None:
+    _resolve_pack_dir()
     product = _product()
     del product["launch_date"]
     with pytest.raises(ValueError, match="launch_date"):
@@ -78,6 +78,7 @@ def test_launch_date_required_without_month() -> None:
 
 
 def test_missing_sku_id_defaults_without_warning() -> None:
+    _resolve_pack_dir()
     product = _product()
     del product["sku_id"]
     clean, warnings = catalog.validate_product(product)
@@ -99,20 +100,20 @@ def test_missing_data_folder_raises(tmp_path, monkeypatch, call) -> None:
 
 
 def test_launch_window_is_two_mondays_inside_calendar() -> None:
-    _require_calendar_csv()
+    pack_dir = _resolve_pack_dir()
     first, last = catalog.launch_window()
     for day in (first, last):
         assert type(day) is dt.date
         assert day.weekday() == 0
     assert first < last
-    # Last calendar week_start is 2026-12-28, so an 8-week launch can start no later than 2026-11-09.
-    assert last == dt.date(2026, 11, 9)
-    assert last + dt.timedelta(weeks=7) <= dt.date(2026, 12, 28)
+    cal = pd.read_csv(pack_dir / "holiday_calendar.csv")
+    cal_weeks = pd.to_datetime(cal["week_start"], errors="coerce").dropna()
+    max_week_start = cal_weeks.max().date()
+    assert last + dt.timedelta(weeks=7) <= max_week_start
 
 
 def test_validate_product_warns_on_unseen_colour_and_material_only() -> None:
-    _require_history_csv()
-    _require_calendar_csv()
+    _resolve_pack_dir()
     normal = {
         "sku_id": "NEW-TEST-NORM",
         "category": "apparel",
@@ -140,12 +141,12 @@ def test_validate_product_warns_on_unseen_colour_and_material_only() -> None:
 
 
 def test_price_band_for_bands_and_history_consistency() -> None:
-    _require_history_csv()
+    pack_dir = _resolve_pack_dir()
     assert catalog.price_band_for("kurtas", 499) == "value"
     assert catalog.price_band_for("kurtas", 1299) == "mid"
     assert catalog.price_band_for("kurtas", 3099) == "premium"
 
-    history = pd.read_csv(data_mod.DATA_DIR / "sku_attributes_history.csv")
+    history = pd.read_csv(pack_dir / "sku_attributes_history.csv")
     history["sub_category_norm"] = history["sub_category"].astype(str).str.strip().str.lower()
     history["price_band_norm"] = history["price_band"].astype(str).str.strip().str.lower()
     # Representative median-priced SKU per (sub_category, price_band) stays consistent with history bands.

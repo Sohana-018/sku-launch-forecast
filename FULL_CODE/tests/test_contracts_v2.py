@@ -45,10 +45,11 @@ def _sample_product() -> dict:
     }
 
 
-def _require_data_csvs(*filenames: str) -> None:
-    for name in filenames:
-        if not (data_mod.DATA_DIR / name).is_file():
-            pytest.skip(f"{name} not present under data.DATA_DIR")
+def _resolve_pack_dir() -> Path:
+    try:
+        return data_mod.resolve_data_dir()
+    except FileNotFoundError:
+        pytest.skip("Competition pack CSVs not found by data.resolve_data_dir().")
 
 
 def test_config_use_holiday_features_is_false():
@@ -64,7 +65,7 @@ def test_product_record_has_exact_ten_keys():
 
 
 def test_catalog_get_options_contract():
-    _require_data_csvs("sku_attributes_history.csv")
+    _resolve_pack_dir()
     catalog = pytest.importorskip("catalog")
     sig = inspect.signature(catalog.get_options)
     required = [
@@ -78,6 +79,7 @@ def test_catalog_get_options_contract():
 
 
 def test_catalog_price_band_for_contract():
+    _resolve_pack_dir()
     catalog = pytest.importorskip("catalog")
     sig = inspect.signature(catalog.price_band_for)
     params = list(sig.parameters)
@@ -89,6 +91,7 @@ def test_catalog_price_band_for_contract():
 
 
 def test_catalog_launch_window_contract():
+    _resolve_pack_dir()
     catalog = pytest.importorskip("catalog")
     sig = inspect.signature(catalog.launch_window)
     required = [
@@ -102,6 +105,7 @@ def test_catalog_launch_window_contract():
 
 
 def test_catalog_validate_product_contract():
+    _resolve_pack_dir()
     catalog = pytest.importorskip("catalog")
     sig = inspect.signature(catalog.validate_product)
     params = list(sig.parameters)
@@ -117,6 +121,7 @@ def test_catalog_validate_product_contract():
 
 
 def test_holiday_effects_week_flags_contract():
+    _resolve_pack_dir()
     holiday_effects = pytest.importorskip("holiday_effects")
     sig = inspect.signature(holiday_effects.week_flags)
     params = list(sig.parameters)
@@ -127,11 +132,7 @@ def test_holiday_effects_week_flags_contract():
 
 
 def test_holiday_effects_lift_table_contract():
-    _require_data_csvs(
-        "sku_attributes_history.csv",
-        "weekly_sales_history.csv",
-        "holiday_calendar.csv",
-    )
+    _resolve_pack_dir()
     holiday_effects = pytest.importorskip("holiday_effects")
     sig = inspect.signature(holiday_effects.lift_table)
     required = [
@@ -145,11 +146,7 @@ def test_holiday_effects_lift_table_contract():
 
 
 def test_holiday_effects_lift_by_subcategory_contract():
-    _require_data_csvs(
-        "sku_attributes_history.csv",
-        "weekly_sales_history.csv",
-        "holiday_calendar.csv",
-    )
+    _resolve_pack_dir()
     holiday_effects = pytest.importorskip("holiday_effects")
     sig = inspect.signature(holiday_effects.lift_by_subcategory)
     params = list(sig.parameters)

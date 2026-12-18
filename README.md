@@ -178,7 +178,12 @@ cd FULL_CODE
 python -m pytest -q
 ```
 
-Expected result: **119 passed** (about 6–7 minutes). The tests build small synthetic datasets in temporary folders, so they do not need the pack. `test_app.py` reads the committed outputs in `FULL_CODE/`. The test configuration is pytest's default; there is no `pytest.ini` or `conftest.py`.
+Expected result (**168 tests collected**, about 4–5 minutes):
+
+- **With the pack present:** **167 passed, 1 failed** (`tests/test_holiday_effects.py::test_lift_table_diwali_and_festive_lifts`, where `holiday_effects.lift_table()` returns `1.3561` for Diwali and `1.2610` for festive sale vs `1.28 ± 0.05` and `1.18 ± 0.05`).
+- **Without the pack (`R4_DATA` unset and no data folder):** **143 passed, 20 skipped, 5 failed**. Most tests build small synthetic datasets in temporary folders (`test_app.py` reads the committed outputs in `FULL_CODE/`). The 20 pack-dependent tests in `test_catalog.py`, `test_contracts_v2.py`, and `test_holiday_effects.py` skip when the pack is absent, while 5 tests in `test_predict_one.py` currently require the pack and fail with `FileNotFoundError` without it.
+
+The test configuration is pytest's default; there is no `pytest.ini` or `conftest.py`.
 
 | File | Tests | What it covers |
 | :--- | :---: | :--- |
@@ -187,12 +192,18 @@ Expected result: **119 passed** (about 6–7 minutes). The tests build small syn
 | `test_model.py` | 15 | Feature tables, quantile bands (non-negative, ordered), out-of-fold CV |
 | `test_run.py` | 15 | End-to-end pipeline on synthetic data, data-folder lookup, `--from-artifacts`, artifact consistency |
 | `test_predict.py` | 12 | Prediction pipeline, saved-artifact validation, submission format |
+| `test_catalog.py` | 11 | Product validation warnings, price bands vs history, Monday launch window (pack-dependent tests skip without pack) |
+| `test_holiday_effects.py` | 11 | Holiday calendar `week_flags`, sub-category and overall flag lifts (pack-dependent tests skip without pack) |
+| `test_contracts_v2.py` | 9 | v2 `USE_HOLIDAY_FEATURES` switch, product schema, `catalog` and `holiday_effects` contracts (pack-dependent tests skip without pack) |
+| `test_predict_one.py` | 8 | Single-SKU `predict_one()` contract shape, festive calendar warnings, lazy bundle load |
 | `test_similarity_baseline.py` | 7 | Locks the earlier baseline similarity behaviour |
 | `test_uncertainty.py` | 7 | Unsure-score components and reasons |
+| `test_new_product_contracts.py` | 6 | v2 `neighbours_for`, `score_one`, and `render_new_product_tab` Phase 0 contracts |
 | `test_app.py` | 4 | Streamlit app renders without errors, headline numbers match the committed outputs |
+| `test_data_dir_lookup.py` | 4 | `R4_DATA` lookup order in `uncertainty.py`, `validate_uncertainty.py` and both `check_neighbours.py` scripts |
+| `test_data_resolve.py` | 4 | `data.resolve_data_dir()` precedence (`R4_DATA`, `data/`, `pack/data/`) and missing-file errors |
 | `test_least_confident.py` | 3 | `write_least_confident.py` cross-checks against `buy.csv` |
 | `test_metrics_final.py` | 3 | `write_metrics_final.py` on a tiny fake set of artifacts |
-| `test_data_dir_lookup.py` | 4 | `R4_DATA` lookup order in `uncertainty.py`, `validate_uncertainty.py` and both `check_neighbours.py` scripts |
 
 The tests do not run the real pack end to end. The real-data check is `run.py --require-official-check`, which runs the organisers' `evaluate.py --check-only`.
 
@@ -346,7 +357,7 @@ MIT, copyright 2026 IdeaVerse. See `LICENSE`.
 
 - **A full run rewrites the committed artifacts** with a new run id and timestamp. The predictions are unchanged. Use `--from-artifacts` to leave the repo clean.
 - **Data lookup still differs in two places.** `app.py` uses `R4_DATA` even when that folder is incomplete, and `compare_models.py` reads `pack/data/dev_truth.csv` unless given `--truth`. All other scripts follow the order in section 2.
-- **The tests take 6–7 minutes** and use synthetic data only.
+- **The tests take 4–5 minutes** across 168 tests; the pack-dependent v2 tests in `test_catalog.py`, `test_contracts_v2.py`, and `test_holiday_effects.py` skip when the pack is absent.
 
 **Next steps**
 
