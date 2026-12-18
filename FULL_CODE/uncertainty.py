@@ -441,6 +441,20 @@ def write_least_confident_outputs(
     return csv_path, md_path
 
 
+def score_one(product_row, prediction, bundle) -> dict:
+    """Return a fixture uncertainty summary (score 0-100, level, 2 reasons, rank out of 150)."""
+    _ = (product_row, prediction, bundle)
+    return {
+        "unsure_score": 34.9,
+        "level": "Medium",
+        "reasons": [
+            "Its closest past product is further away than 45% of past launches",
+            "The 5 similar products sold within a moderate 8-week range",
+        ],
+        "rank": 75,
+    }
+
+
 def main() -> None:
     top_n, all_scores, is_partial = least_confident(n=DEFAULT_LEAST_CONFIDENT_N, return_all=True)
     csv_path, md_path = write_least_confident_outputs(top_n, all_scores, is_partial)
