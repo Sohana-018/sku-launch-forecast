@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import os
+import datetime as dt
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-
-import data as data_mod
 
 FLAG_LABELS = {
     "diwali_week_flag": "Diwali",
@@ -41,10 +39,14 @@ LIFT_TABLE_COLUMNS = [
 ]
 
 
-def _data_dir() -> Path:
-    """Resolve data directory via R4_DATA first, falling back to data.DATA_DIR."""
-    env_dir = os.environ.get("R4_DATA")
-    return Path(env_dir) if env_dir else Path(data_mod.DATA_DIR)
+def _data_dir() -> Path | None:
+    """The pack data folder from run.resolve_data_dir(): R4_DATA, then data/, then pack/data/,
+    resolved from the repo root. None if no complete folder exists."""
+    import run as run_mod  # lazy: run.py imports the whole pipeline
+    try:
+        return run_mod.resolve_data_dir()
+    except FileNotFoundError:
+        return None
 
 
 def _normalise_flag_name(flag: str) -> str | None:
@@ -58,8 +60,11 @@ def _normalise_flag_name(flag: str) -> str | None:
 
 
 def _load_calendar_df() -> pd.DataFrame:
-    """Load holiday_calendar.csv from DATA_DIR, returning empty DataFrame if missing."""
-    path = _data_dir() / "holiday_calendar.csv"
+    """Load holiday_calendar.csv from the data folder, returning empty DataFrame if missing."""
+    ddir = _data_dir()
+    if ddir is None:
+        return pd.DataFrame()
+    path = ddir / "holiday_calendar.csv"
     if not path.is_file():
         return pd.DataFrame()
     try:
@@ -75,6 +80,8 @@ def _load_calendar_df() -> pd.DataFrame:
 def _load_national_history_with_calendar() -> pd.DataFrame:
     """Load national weekly sales joined with sub_category and holiday_calendar flags."""
     ddir = _data_dir()
+    if ddir is None:
+        return pd.DataFrame()
     attrs_path = ddir / "sku_attributes_history.csv"
     sales_path = ddir / "weekly_sales_history.csv"
     cal_df = _load_calendar_df()
@@ -103,33 +110,32 @@ def _load_national_history_with_calendar() -> pd.DataFrame:
     return merged
 
 
-def week_flags(week_start: str | pd.Timestamp) -> dict[str, object]:
-    """Return the five holiday flags and holiday names for the given Monday week_start."""
-    cal_df = _load_calendar_df()
-    if cal_df.empty:
-        return {}
+def week_flags(week_start: str | dt.date | pd.Timestamp) -> dict[str, object]:
+    """Holiday flags and names for one Monday week_start (CONTRACTS.md 9.2).
 
+    Returns {"flags": {flag_column: 0 or 1}, "holidays": [plain holiday names]}. A week not in the
+    calendar (or an unreadable date, or no calendar at all) gives all flags 0 and no holidays.
+    """
+    out: dict[str, object] = {"flags": {col: 0 for col in FLAG_COLUMNS}, "holidays": []}
     ts = pd.to_datetime(week_start, errors="coerce")
     if pd.isna(ts):
-        return {}
-
-    matched = cal_df[cal_df["week_start"] == ts]
+        return out
+    cal_df = _load_calendar_df()
+    if cal_df.empty:
+        return out
+    matched = cal_df[cal_df["week_start"] == pd.Timestamp(ts).normalize()]
     if matched.empty:
-        return {}
+        return out
 
     row = matched.iloc[0]
-    raw_names = row.get("holidays_in_week")
-    holiday_names = "" if pd.isna(raw_names) else str(raw_names).strip()
-    holidays = [part.strip() for part in holiday_names.split(";") if part.strip()] if holiday_names else []
-
-    out: dict[str, object] = {
-        "week_start": str(ts.date()),
-        "holidays": holidays,
-        "holiday_names": holiday_names,
-    }
+    flags: dict[str, int] = {}
     for col in FLAG_COLUMNS:
-        out[col] = int(row.get(col, 0) or 0)
-    return out
+        val = pd.to_numeric(row.get(col, 0), errors="coerce")
+        flags[col] = 1 if pd.notna(val) and int(val) != 0 else 0
+    raw_names = row.get("holidays_in_week")
+    names = "" if pd.isna(raw_names) else str(raw_names).strip()
+    holidays = [part.strip() for part in names.split(";") if part.strip()]
+    return {"flags": flags, "holidays": holidays}
 
 
 def lift_by_subcategory(flag: str) -> pd.DataFrame:
