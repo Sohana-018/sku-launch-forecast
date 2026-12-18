@@ -510,12 +510,22 @@ def _sku_result(sku: str, summary_df: pd.DataFrame, ctx: dict[str, object], laun
 
 
 def _headline_metrics(filtered: pd.DataFrame, summary_df: pd.DataFrame) -> None:
-    ui_theme.metric_row([
+    # Drawn here rather than with ui_theme.metric_row() so the "of N in total" note has no arrow.
+    metrics = [
         {"label": "Products forecast", "value": f"{len(filtered):,}", "delta": f"of {len(summary_df):,} in total"},
         {"label": "Expected 8-week units", "value": f"{filtered['p50_total'].sum():,.0f}"},
         {"label": "Recommended buy", "value": f"{int(filtered['buy_qty'].sum()):,}"},
         {"label": "Products needing a closer look", "value": f"{int(filtered['is_low_conf'].sum()):,}"},
-    ])
+    ]
+    for column, metric in zip(st.columns(len(metrics)), metrics):
+        with column:
+            st.metric(
+                label=metric["label"],
+                value=metric["value"],
+                delta=metric.get("delta"),
+                delta_color="off",
+                delta_arrow="off",
+            )
 
 
 def _render_overview_tab(
@@ -820,6 +830,42 @@ def _render_buy_plan_tab(
     )
 
 
+STOCK_COST_MODELS = ["Organisers' baseline", "Our model"]
+
+
+def _stock_cost_chart(baseline_cost: float, model_cost: float) -> alt.LayerChart:
+    """Two vertical bars (organisers' baseline, our model) with the cost printed above each.
+
+    Fixed width: the chart sits in a collapsed expander, where a container-width chart is
+    measured at almost no width (no visible bars, rotated and clipped labels)."""
+    cost_df = pd.DataFrame({
+        "Model": STOCK_COST_MODELS,
+        "Cost": [float(baseline_cost), float(model_cost)],
+    }).astype({"Model": str, "Cost": float})
+    top = float(cost_df["Cost"].max()) * 1.15 or 1.0  # headroom for the labels above the bars
+    base = alt.Chart(cost_df).encode(
+        x=alt.X(
+            "Model:N", sort=STOCK_COST_MODELS, title=None,
+            axis=alt.Axis(labelAngle=0, labelLimit=0, labelFontSize=13),
+        ),
+        y=alt.Y(
+            "Cost:Q", title="Stock cost on 107 held-back products",
+            scale=alt.Scale(domain=[0.0, top], zero=True, nice=False),
+            axis=alt.Axis(format=",.0f"),
+        ),
+    )
+    bars = base.mark_bar(size=90, cornerRadiusTopLeft=6, cornerRadiusTopRight=6).encode(
+        color=alt.Color(
+            "Model:N", scale=alt.Scale(domain=STOCK_COST_MODELS, range=["#64748b", "#10b981"]), legend=None,
+        ),
+        tooltip=[alt.Tooltip("Model:N", title="Model"), alt.Tooltip("Cost:Q", title="Stock cost", format=",.0f")],
+    )
+    labels = base.mark_text(baseline="bottom", dy=-6, fontSize=13, fontWeight="bold", color="#e2e8f0").encode(
+        text=alt.Text("Cost:Q", format=",.0f"),
+    )
+    return alt.layer(bars, labels).properties(width=440, height=260)
+
+
 def _render_accuracy(ctx: dict[str, object], p50_reconciled: bool) -> None:
     """Dev holdout accuracy vs the organisers' baseline, and the strictly reconciled cost comparison."""
     truth_df: pd.DataFrame | None = ctx["truth_df"]  # type: ignore[assignment]
@@ -878,22 +924,7 @@ def _render_accuracy(ctx: dict[str, object], p50_reconciled: bool) -> None:
             {"label": "Our Model Cost", "value": f"{mc:,.0f}"},
             {"label": "Cost Reduction", "value": f"{bc - mc:,.0f}"},
         ])
-        st.altair_chart(
-            alt.Chart(pd.DataFrame({"Model": ["Organisers' baseline", "Our model"], "Cost": [bc, mc]}))
-            .mark_bar(cornerRadiusEnd=6)
-            .encode(
-                x=alt.X("Model:N", title=None),
-                y=alt.Y("Cost:Q", title="Total stock cost on the 107 held-back products"),
-                color=alt.Color(
-                    "Model:N",
-                    scale=alt.Scale(domain=["Organisers' baseline", "Our model"], range=["#64748b", "#10b981"]),
-                    legend=None,
-                ),
-                tooltip=["Model", alt.Tooltip("Cost:Q", format=",.0f")],
-            )
-            .properties(height=240),
-            width="stretch",
-        )
+        st.altair_chart(_stock_cost_chart(bc, mc), width="content")
     else:
         st.caption("The cost comparison is shown only when dev_truth.csv matches the same products and weeks exactly.")
 
