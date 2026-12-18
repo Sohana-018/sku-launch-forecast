@@ -1193,7 +1193,6 @@ PRODUCT_REQUIRED_KEYS = (
     "category", "sub_category", "colour", "material", "price_inr", "price_band",
     "brand_tier", "launch_date", "marketing_spend_flag",
 )
-NEIGHBOUR_KEYS = ("sku_id", "sku_name", "distance", "units_8wk")
 LAUNCH_DATE_REQUIRED = "launch_date is required to forecast: pick a launch Monday"
 CALENDAR_NOT_LOADED = "Holiday calendar not loaded; holiday effects not shown"
 _BUNDLE_CACHE: dict[str, dict] = {}  # empty until the first predict_one() call
@@ -1244,25 +1243,6 @@ def _window_has_festive_week(starts) -> bool:
     return bool(flags) and bool((in_window[flags].fillna(0).astype(int) == 1).any(axis=None))
 
 
-def _contract_neighbours(rows: list[dict]) -> list[dict]:
-    """Map neighbours_for() output onto the contract keys (CONTRACTS.md 9.2)."""
-    # TODO(B): remove this shim once similarity.neighbours_for() returns units_8wk itself.
-    out = []
-    for row in rows:
-        row = dict(row)
-        if "units_8wk" not in row and "eight_week_units" in row:
-            row["units_8wk"] = row.pop("eight_week_units")
-        out.append({key: row[key] for key in NEIGHBOUR_KEYS})
-    return out
-
-
-def _contract_confidence(result: dict) -> dict:
-    """Map score_one() output onto the contract keys (CONTRACTS.md 9.2)."""
-    # TODO(B): remove this shim once uncertainty.score_one() returns score itself.
-    score = result["score"] if "score" in result else result["unsure_score"]
-    return {"score": float(score), "level": result["level"], "reasons": list(result["reasons"])}
-
-
 def predict_one(product: dict, use_holidays: bool | None = None) -> dict:
     """Forecast one new product: 8 weekly P10/P50/P90 rows, totals, buy, look-alikes,
     confidence, drivers and warnings."""
@@ -1311,8 +1291,8 @@ def predict_one(product: dict, use_holidays: bool | None = None) -> dict:
         "weeks": weeks,
         "total": total,
         "buy": {"qty": int(round(total["p50"] * 1.234)), "ratio": 1.234, "low_conf": False},
-        "neighbours": _contract_neighbours(similarity.neighbours_for(clean, bundle)),
-        "confidence": _contract_confidence(uncertainty.score_one(clean, prediction, bundle)),
+        "neighbours": similarity.neighbours_for(clean, bundle),
+        "confidence": uncertainty.score_one(clean, prediction, bundle),
         "drivers": [
             {"feature": "analogue_blend", "label": "sales of similar past products", "units": 7102.0},
             {"feature": "sub_category_t_shirts", "label": "being a t-shirt", "units": 205.0},
