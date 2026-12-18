@@ -214,6 +214,7 @@ def test_resolve_data_dir_priority_and_missing_errors(
     _write_synthetic_competition_dataset(pack_data_dir, n_eligible=16, n_prehistory=2, n_new_skus=4)
 
     monkeypatch.setattr(run_mod, "ROOT", fake_root)
+    monkeypatch.setattr(data_mod, "ROOT", fake_root)  # run.resolve_data_dir delegates to data
     monkeypatch.delenv("R4_DATA", raising=False)
     assert run_mod.resolve_data_dir() == pack_data_dir
 

@@ -1186,34 +1186,133 @@ if __name__ == "__main__":
 # ---------------------------------------------------------------------------
 # v2 (CONTRACTS.md section 9.3). Owner: C. Phase 0 STUB: a fixed result in the
 # agreed shape, so B and D can build their pages before the real engine lands.
+# Teammate functions are used as soon as they exist; until then the private
+# _fallback_* helpers below stand in for them.
 # ---------------------------------------------------------------------------
+PRODUCT_REQUIRED_KEYS = (
+    "category", "sub_category", "colour", "material", "price_inr", "price_band",
+    "brand_tier", "launch_date", "marketing_spend_flag",
+)
+NEIGHBOUR_KEYS = ("sku_id", "sku_name", "distance", "units_8wk")
+LAUNCH_DATE_REQUIRED = "launch_date is required to forecast: pick a launch Monday"
+CALENDAR_NOT_LOADED = "Holiday calendar not loaded; holiday effects not shown"
+_BUNDLE_CACHE: dict[str, dict] = {}  # empty until the first predict_one() call
+
+
+def _frozen_bundle() -> dict:
+    """Load the frozen artifacts/model_bundle.joblib on first use and cache it (read only).
+    Importing predict.py never loads it."""
+    if "bundle" not in _BUNDLE_CACHE:
+        _BUNDLE_CACHE["bundle"] = load_model_bundle(DEFAULT_MODEL_PATH)
+    return _BUNDLE_CACHE["bundle"]
+
+
+def _fallback_validate(product: dict) -> tuple[dict, list[str]]:
+    """Stand-in for catalog.validate_product, used only if catalog.py can't be imported."""
+    data_mod.resolve_data_dir()  # same FileNotFoundError as catalog when there is no data folder
+    missing = [
+        key for key in PRODUCT_REQUIRED_KEYS
+        if key not in product or product[key] is None or str(product[key]).strip() == ""
+    ]
+    if missing:
+        raise ValueError(f"Product is missing required key(s): {missing}")
+    clean = dict(product)
+    if not str(clean.get("sku_id") or "").strip():
+        clean["sku_id"] = "NEW-0001"
+    clean["launch_month"] = int(pd.Timestamp(clean["launch_date"]).month)
+    return clean, []
+
+
+def _fallback_week_flags(week_start) -> dict:
+    """Stand-in for holiday_effects.week_flags, used only if holiday_effects.py can't be imported."""
+    cal = pd.read_csv(data_mod.resolve_data_dir() / "holiday_calendar.csv")
+    row = cal[pd.to_datetime(cal["week_start"]) == pd.Timestamp(week_start)]
+    flag_cols = [c for c in cal.columns if c.endswith("_flag") or c == "has_national_holiday"]
+    if row.empty:
+        return {"flags": {c: 0 for c in flag_cols}, "holidays": []}
+    row = row.iloc[0]
+    names = row.get("holidays_in_week")
+    holidays = [] if pd.isna(names) else [n.strip() for n in str(names).split(";") if n.strip()]
+    return {"flags": {c: int(row[c]) for c in flag_cols}, "holidays": holidays}
+
+
+def _window_has_festive_week(starts) -> bool:
+    """True if any of the launch weeks is a Diwali or festive-sale week in holiday_calendar.csv."""
+    cal = pd.read_csv(data_mod.resolve_data_dir() / "holiday_calendar.csv")
+    in_window = cal[pd.to_datetime(cal["week_start"]).isin(pd.to_datetime(list(starts)))]
+    flags = [c for c in ("diwali_week_flag", "festive_sale_flag") if c in in_window.columns]
+    return bool(flags) and bool((in_window[flags].fillna(0).astype(int) == 1).any(axis=None))
+
+
+def _contract_neighbours(rows: list[dict]) -> list[dict]:
+    """Map neighbours_for() output onto the contract keys (CONTRACTS.md 9.2)."""
+    # TODO(B): remove this shim once similarity.neighbours_for() returns units_8wk itself.
+    out = []
+    for row in rows:
+        row = dict(row)
+        if "units_8wk" not in row and "eight_week_units" in row:
+            row["units_8wk"] = row.pop("eight_week_units")
+        out.append({key: row[key] for key in NEIGHBOUR_KEYS})
+    return out
+
+
+def _contract_confidence(result: dict) -> dict:
+    """Map score_one() output onto the contract keys (CONTRACTS.md 9.2)."""
+    # TODO(B): remove this shim once uncertainty.score_one() returns score itself.
+    score = result["score"] if "score" in result else result["unsure_score"]
+    return {"score": float(score), "level": result["level"], "reasons": list(result["reasons"])}
+
+
 def predict_one(product: dict, use_holidays: bool | None = None) -> dict:
     """Forecast one new product: 8 weekly P10/P50/P90 rows, totals, buy, look-alikes,
     confidence, drivers and warnings."""
-    import catalog
-    import holiday_effects
+    if use_holidays is None:
+        from config import USE_HOLIDAY_FEATURES
+
+        use_holidays = USE_HOLIDAY_FEATURES
+    if use_holidays:
+        raise NotImplementedError("holiday model arrives in Phase 2")
+
+    try:
+        from catalog import validate_product
+    except ImportError:
+        validate_product = _fallback_validate
+    try:
+        from holiday_effects import week_flags
+    except ImportError:
+        week_flags = _fallback_week_flags
     import similarity
     import uncertainty
 
-    clean, warnings = catalog.validate_product(product)
+    clean, warnings = validate_product(product)
+    clean, warnings = dict(clean), list(warnings)
+    if not str(clean.get("launch_date") or "").strip():
+        raise ValueError(LAUNCH_DATE_REQUIRED)
+
     starts = pd.date_range(clean["launch_date"], periods=8, freq="7D").strftime("%Y-%m-%d")
     p50s = [1500.0, 1350.0, 1200.0, 1050.0, 950.0, 850.0, 800.0, 602.0]
     weeks = []
     for i, (start, p50) in enumerate(zip(starts, p50s), start=1):
-        hol = holiday_effects.week_flags(start)["holidays"]
+        hol = list(week_flags(start)["holidays"])
         weeks.append({
             "week": i, "week_start": start,
             "p10": round(p50 * 0.72, 1), "p50": p50, "p90": round(p50 * 1.32, 1),
             "holidays": hol, "holiday_units": round(p50 * 0.25, 1) if hol else 0.0,
         })
+    if not any(w["holidays"] for w in weeks) and _window_has_festive_week(starts):
+        warnings.append(CALENDAR_NOT_LOADED)
     total = {q: round(sum(w[q] for w in weeks), 1) for q in ("p10", "p50", "p90")}
+    bundle = _frozen_bundle()
+    # Phase 0 placeholder for the CONTRACTS.md 9.5 prediction dict; Step 2 fills it from
+    # predict_with_details().
+    prediction = {"weeks": weeks, "total": total, "is_low_conf": False, "has_unseen": False, "mean_dist": None}
     return {
         "product": clean,
         "weeks": weeks,
         "total": total,
         "buy": {"qty": int(round(total["p50"] * 1.234)), "ratio": 1.234, "low_conf": False},
-        "neighbours": similarity.neighbours_for(clean),
-        "confidence": uncertainty.score_one(clean),
+        "neighbours": _contract_neighbours(similarity.neighbours_for(clean, bundle)),
+        "confidence": _contract_confidence(uncertainty.score_one(clean, prediction, bundle)),
         "drivers": [
             {"feature": "analogue_blend", "label": "sales of similar past products", "units": 7102.0},
             {"feature": "sub_category_t_shirts", "label": "being a t-shirt", "units": 205.0},
