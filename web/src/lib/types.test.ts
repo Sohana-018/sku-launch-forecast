@@ -1,0 +1,62 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import {
+  BUY_ROW_KEYS,
+  DEV_PREDICTION_ROW_KEYS,
+  EXPLANATION_ROW_KEYS,
+  LEAST_CONFIDENT_ROW_KEYS,
+  PRODUCT_ROW_KEYS,
+  WEEKLY_ROW_KEYS,
+} from "./types.ts";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, "..", "..", "..");
+
+function readCsvHeader(relativePath: string): string[] {
+  const fullPath = path.join(repoRoot, relativePath);
+  const content = fs.readFileSync(fullPath, "utf-8");
+  const firstLine = content.split(/\r?\n/, 1)[0] ?? "";
+  return firstLine
+    .replace(/^\uFEFF/, "")
+    .split(",")
+    .map((h) => h.trim())
+    .filter((h) => h.length > 0);
+}
+
+function assertHeaderMatches(relativePath: string, expectedKeys: readonly string[]): void {
+  const actual = new Set(readCsvHeader(relativePath));
+  const expected = new Set(expectedKeys);
+  assert.deepEqual(
+    actual,
+    expected,
+    `Header mismatch for ${relativePath}: got [${[...actual].join(", ")}], expected [${[...expected].join(", ")}]`,
+  );
+}
+
+test("submission/R4_predictions.csv header matches WeeklyRow keys", () => {
+  assertHeaderMatches("submission/R4_predictions.csv", WEEKLY_ROW_KEYS);
+});
+
+test("FULL_CODE/buy.csv header matches BuyRow keys", () => {
+  assertHeaderMatches("FULL_CODE/buy.csv", BUY_ROW_KEYS);
+});
+
+test("FULL_CODE/explanations.csv header matches ExplanationRow keys", () => {
+  assertHeaderMatches("FULL_CODE/explanations.csv", EXPLANATION_ROW_KEYS);
+});
+
+test("FULL_CODE/least_confident_10.csv header matches LeastConfidentRow keys", () => {
+  assertHeaderMatches("FULL_CODE/least_confident_10.csv", LEAST_CONFIDENT_ROW_KEYS);
+});
+
+test("FULL_CODE/artifacts/R4_dev_predictions.csv header matches DevPredictionRow keys", () => {
+  assertHeaderMatches("FULL_CODE/artifacts/R4_dev_predictions.csv", DEV_PREDICTION_ROW_KEYS);
+});
+
+test("FULL_CODE/artifacts/products.csv header matches ProductRow keys", () => {
+  assertHeaderMatches("FULL_CODE/artifacts/products.csv", PRODUCT_ROW_KEYS);
+});
