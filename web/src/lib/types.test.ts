@@ -10,6 +10,7 @@ import {
   EXPLANATION_ROW_KEYS,
   LEAST_CONFIDENT_ROW_KEYS,
   PRODUCT_ROW_KEYS,
+  SUMMARY_ROW_KEYS,
   WEEKLY_ROW_KEYS,
 } from "./types.ts";
 
@@ -59,4 +60,8 @@ test("FULL_CODE/artifacts/R4_dev_predictions.csv header matches DevPredictionRow
 
 test("FULL_CODE/artifacts/products.csv header matches ProductRow keys", () => {
   assertHeaderMatches("FULL_CODE/artifacts/products.csv", PRODUCT_ROW_KEYS);
+});
+
+test("FULL_CODE/artifacts/summary.csv header matches SummaryRow keys", () => {
+  assertHeaderMatches("FULL_CODE/artifacts/summary.csv", SUMMARY_ROW_KEYS);
 });

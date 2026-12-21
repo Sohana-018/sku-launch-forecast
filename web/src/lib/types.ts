@@ -1,9 +1,5 @@
 export const SUMMARY_ROW_KEYS = [
   "sku_id",
-  "sku_name",
-  "category",
-  "sub_category",
-  "launch_date",
   "p10_total",
   "p50_total",
   "p90_total",
@@ -13,10 +9,6 @@ export const SUMMARY_ROW_KEYS = [
 
 export interface SummaryRow {
   sku_id: string;
-  sku_name: string;
-  category: string;
-  sub_category: string;
-  launch_date: string;
   p10_total: number;
   p50_total: number;
   p90_total: number;
