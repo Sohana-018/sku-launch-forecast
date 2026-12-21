@@ -790,6 +790,19 @@ def _write_sku_outputs(args, submission: str) -> None:
     if write_products.main(prod_argv) != 0:
         print("WARNING: products.csv was not written; see message above.", file=sys.stderr)
 
+    import write_summary
+
+    summary_out = Path(args.calibration_out).parent / write_summary.DEFAULT_OUTPUT_PATH.name
+    summary_argv = [
+        "--submission", str(submission),
+        "--buy-csv", str(buy_out),
+        "--output", str(summary_out),
+    ]
+    if args.data_dir is not None:
+        summary_argv += ["--data-dir", str(args.data_dir)]
+    if write_summary.main(summary_argv) != 0:
+        print("WARNING: summary.csv was not written; see message above.", file=sys.stderr)
+
 
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint for executing the full RT-04 training, calibration, and submission pipeline."""
