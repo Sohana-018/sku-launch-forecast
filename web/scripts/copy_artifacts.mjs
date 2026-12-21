@@ -15,6 +15,7 @@ const REQUIRED_FILES = [
   path.join(artifactsDir, "metrics_final.json"),
   path.join(artifactsDir, "naive_rule_dev.json"),
   path.join(artifactsDir, "R4_dev_predictions.csv"),
+  path.join(artifactsDir, "products.csv"),
   path.join(fullCodeDir, "buy.csv"),
   path.join(fullCodeDir, "explanations.csv"),
   path.join(fullCodeDir, "least_confident_10.csv"),

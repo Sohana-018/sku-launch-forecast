@@ -94,6 +94,22 @@ export interface LeastConfidentRow {
   reason: string;
 }
 
+export const PRODUCT_ROW_KEYS = [
+  "sku_id",
+  "sku_name",
+  "category",
+  "sub_category",
+  "launch_date",
+] as const;
+
+export interface ProductRow {
+  sku_id: string;
+  sku_name: string;
+  category: string;
+  sub_category: string;
+  launch_date: string;
+}
+
 export const WEEKLY_ROW_KEYS = [
   "sku_id",
   "week_number",

@@ -5,6 +5,7 @@ import type {
   ExplanationRow,
   LeastConfidentRow,
   MetricsFinal,
+  ProductRow,
   WeeklyRow,
 } from "./types";
 
@@ -124,6 +125,18 @@ export async function loadDevPredictions(): Promise<DevPredictionRow[]> {
   }));
 }
 
+export async function loadProducts(): Promise<ProductRow[]> {
+  const fileName = "products.csv";
+  const rows = await fetchCsvRows(fileName);
+  return rows.map((r) => ({
+    sku_id: String(r.sku_id ?? ""),
+    sku_name: String(r.sku_name ?? ""),
+    category: String(r.category ?? ""),
+    sub_category: String(r.sub_category ?? ""),
+    launch_date: String(r.launch_date ?? ""),
+  }));
+}
+
 export async function loadMetricsFinal(): Promise<MetricsFinal> {
   return fetchJson<MetricsFinal>("metrics_final.json");
 }
@@ -146,6 +159,7 @@ export interface LoadedArtifacts {
   explanations: ExplanationRow[];
   leastConfident: LeastConfidentRow[];
   devPredictions: DevPredictionRow[];
+  products: ProductRow[];
   metricsFinal: MetricsFinal;
   calibration: Record<string, unknown>;
   devHoldout: Record<string, unknown>;
@@ -159,6 +173,7 @@ export async function loadAll(): Promise<LoadedArtifacts> {
     explanations,
     leastConfident,
     devPredictions,
+    products,
     metricsFinal,
     calibration,
     devHoldout,
@@ -169,6 +184,7 @@ export async function loadAll(): Promise<LoadedArtifacts> {
     loadExplanationRows(),
     loadLeastConfidentRows(),
     loadDevPredictions(),
+    loadProducts(),
     loadMetricsFinal(),
     loadCalibration(),
     loadDevHoldout(),
@@ -180,6 +196,7 @@ export async function loadAll(): Promise<LoadedArtifacts> {
     explanations,
     leastConfident,
     devPredictions,
+    products,
     metricsFinal,
     calibration,
     devHoldout,
