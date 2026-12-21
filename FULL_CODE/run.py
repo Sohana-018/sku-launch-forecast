@@ -470,7 +470,7 @@ def run_pipeline(
     run_id = generate_run_id()
     paths = resolve_data_paths(data_dir)
     if verify_inputs:
-        data_mod.verify_inputs(paths["data_dir"], Path(manifest_path))
+        data_mod.verify_inputs(paths["data_dir"], Path(manifest_path), require_all=True)
         print("Inputs verified against artifacts/input_manifest.json")
 
     # 1. Load unfiltered full-history attributes (e.g. 1,200 SKUs) for encoder & uncertainty.
@@ -662,6 +662,8 @@ def predict_from_saved_artifacts(
     expected_skus: int | None = predict_mod.EXPECTED_EVAL_SKUS,
     evaluate_script: str | Path | None = None,
     require_official_check: bool = False,
+    verify_inputs: bool = True,
+    manifest_path: str | Path = DEFAULT_MANIFEST_PATH,
 ) -> dict:
     """Load-only path: write the submission from saved artifacts with no training.
 
@@ -671,6 +673,9 @@ def predict_from_saved_artifacts(
     """
     _validate_final_mode(mode)
     paths = resolve_data_paths(data_dir)
+    if verify_inputs:
+        data_mod.verify_inputs(paths["data_dir"], Path(manifest_path), require_all=True)
+        print("Inputs verified against artifacts/input_manifest.json")
     if buy_ratios_path is None:
         buy_ratios_path = Path(model_path).parent / predict_mod.DEFAULT_BUY_RATIOS_PATH.name
     run_id, settings = predict_mod.validate_artifact_set(
@@ -964,6 +969,8 @@ def main(argv: list[str] | None = None) -> int:
                 expected_skus=args.expected_skus,
                 evaluate_script=args.evaluate_script,
                 require_official_check=args.require_official_check,
+                verify_inputs=not args.no_verify_inputs,
+                manifest_path=args.manifest,
             )
         except (FileNotFoundError, ValueError, RuntimeError) as exc:
             print(f"ERROR: --from-artifacts failed: {exc}", file=sys.stderr)

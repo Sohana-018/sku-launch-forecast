@@ -456,7 +456,7 @@ def test_run_errors_on_missing_inputs_and_baseline_mode(tmp_path: Path):
     )
 
     with pytest.raises(ValueError, match="final"):
-        run_mod.run_pipeline(data_dir=dataset_dir, mode="baseline", expected_skus=4, verify_inputs=False)
+        run_mod.run_pipeline(data_dir=dataset_dir, mode="baseline", expected_skus=4)
 
     with pytest.raises(FileNotFoundError, match="Official evaluator"):
         run_mod.run_pipeline(
@@ -479,7 +479,6 @@ def test_run_errors_on_missing_inputs_and_baseline_mode(tmp_path: Path):
         "--calibration-out", str(tmp_path / "c2.json"),
         "--output", str(tmp_path / "sub2.csv"),
         "--expected-skus", "4",
-        "--no-verify-inputs",
     ])
     assert rc == 1
 
@@ -553,7 +552,6 @@ def test_explicit_final_mode_in_run_ignores_conflicting_global_mode(
         "--calibration-out", str(tmp_path / "fail" / "cal.json"),
         "--output", str(tmp_path / "fail" / "sub.csv"),
         "--expected-skus", "6",
-        "--no-verify-inputs",
     ])
     assert rc_default == 1
 
@@ -1191,6 +1189,7 @@ def test_from_artifacts_missing_bundle_fails_clearly_without_training(
         "--calibration-out", str(tmp_path / "missing" / "calibration.json"),
         "--output", str(tmp_path / "R4_predictions.csv"),
         "--expected-skus", "4",
+        "--no-verify-inputs",
     ])
     err = capsys.readouterr().err
     assert rc == 1

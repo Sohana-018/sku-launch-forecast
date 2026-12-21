@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 import shutil
 import sys
@@ -80,12 +81,12 @@ def test_rebuild_from_committed_artifacts_matches_submission_sha256(tmp_path: Pa
             pd.testing.assert_frame_equal(actual_df, expected_df)
         except AssertionError as exc:
             raise AssertionError(
-                f"Serialization drift: rebuilt submission SHA-256 ({actual_sha}) differs from "
-                f"committed submission ({expected_sha}); first differing cell: {first_diff}\n{exc}"
+                f"Rebuilt submission differs from committed submission ({actual_sha} != {expected_sha}); "
+                f"first differing cell: {first_diff}\n{exc}"
             ) from exc
         pytest.fail(
             f"Serialization drift: rebuilt submission SHA-256 ({actual_sha}) differs from "
-            f"committed submission ({expected_sha}); parsed frames are equal ({first_diff})."
+            f"committed submission ({expected_sha}); parsed frames are equal."
         )
 
 
@@ -93,11 +94,19 @@ def test_tampering_one_byte_in_copied_input_raises_with_filename(tmp_path: Path)
     pack_dir = resolve_pack_or_skip()
     copied_dir = tmp_path / "copied_pack"
     copied_dir.mkdir(parents=True)
-    for fname in data_mod.MANIFEST_FILES:
+    subset = ("new_skus.csv", "holiday_calendar.csv")
+    for fname in subset:
         shutil.copy2(pack_dir / fname, copied_dir / fname)
 
-    # Sanity check: unmodified copy passes verification
-    data_mod.verify_inputs(copied_dir, MANIFEST_PATH)
+    full_manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    subset_manifest_path = tmp_path / "subset_manifest.json"
+    subset_manifest_path.write_text(
+        json.dumps({fname: full_manifest[fname] for fname in subset}),
+        encoding="utf-8",
+    )
+
+    # Sanity check: unmodified two-file copy passes verification
+    data_mod.verify_inputs(copied_dir, subset_manifest_path, require_all=True)
 
     tampered_name = "new_skus.csv"
     tampered_path = copied_dir / tampered_name
@@ -106,7 +115,7 @@ def test_tampering_one_byte_in_copied_input_raises_with_filename(tmp_path: Path)
     tampered_path.write_bytes(bytes(raw))
 
     with pytest.raises(ValueError) as exc_info:
-        data_mod.verify_inputs(copied_dir, MANIFEST_PATH)
+        data_mod.verify_inputs(copied_dir, subset_manifest_path, require_all=True)
 
     msg = str(exc_info.value)
     assert tampered_name in msg
@@ -116,7 +125,7 @@ def test_tampering_one_byte_in_copied_input_raises_with_filename(tmp_path: Path)
 def test_run_pipeline_verifies_inputs_and_prints_confirmation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ):
-    # Verify input_manifest() schema on synthetic directory and confirm verify_inputs message
+    # Verify input_manifest() schema on synthetic directory (including store_clusters.csv)
     synth_dir = tmp_path / "synth_manifest_data"
     synth_dir.mkdir()
     for fname in data_mod.MANIFEST_FILES:
@@ -130,8 +139,22 @@ def test_run_pipeline_verifies_inputs_and_prints_confirmation(
         assert manifest[fname]["columns"] == ["a", "b"]
 
     manifest_file = tmp_path / "input_manifest.json"
-    manifest_file.write_text(__import__("json").dumps(manifest), encoding="utf-8")
-    data_mod.verify_inputs(synth_dir, manifest_file)
+    manifest_file.write_text(json.dumps(manifest), encoding="utf-8")
+    data_mod.verify_inputs(synth_dir, manifest_file, require_all=True)
+
+    # Scoped verify_inputs (require_all=False) skips absent pinned files and absent manifest with a note
+    partial_dir = tmp_path / "partial_dir"
+    partial_dir.mkdir()
+    shutil.copy2(synth_dir / "new_skus.csv", partial_dir / "new_skus.csv")
+    data_mod.verify_inputs(partial_dir, manifest_file, require_all=False)
+    with pytest.raises(ValueError, match="missing"):
+        data_mod.verify_inputs(partial_dir, manifest_file, require_all=True)
+
+    missing_manifest = tmp_path / "nonexistent_manifest.json"
+    data_mod.verify_inputs(partial_dir, missing_manifest, require_all=False)
+    assert "skipping input verification" in capsys.readouterr().out.lower()
+    with pytest.raises(ValueError, match="manifest not found"):
+        data_mod.verify_inputs(partial_dir, missing_manifest, require_all=True)
 
     # Confirm run_pipeline calls verify_inputs() right after resolve_data_paths() and prints confirmation
     monkeypatch.setattr(run_mod, "load_raw_history_attrs", lambda _p: (_ for _ in ()).throw(RuntimeError("stop after verify")))
@@ -150,4 +173,20 @@ def test_run_pipeline_verifies_inputs_and_prints_confirmation(
             data_dir=synth_dir,
             manifest_path=manifest_file,
             verify_inputs=True,
+        )
+
+    # predict_from_saved_artifacts enforces verify_inputs(require_all=True) by default
+    with pytest.raises(ValueError, match="dev_truth.csv"):
+        run_mod.predict_from_saved_artifacts(
+            data_dir=synth_dir,
+            manifest_path=manifest_file,
+            verify_inputs=True,
+        )
+    # Bypassing verification via --no-verify-inputs / verify_inputs=False proceeds past verify_inputs
+    monkeypatch.setattr(run_mod.predict_mod, "load_model_bundle", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("reached load")))
+    with pytest.raises(RuntimeError, match="reached load"):
+        run_mod.predict_from_saved_artifacts(
+            data_dir=synth_dir,
+            manifest_path=manifest_file,
+            verify_inputs=False,
         )

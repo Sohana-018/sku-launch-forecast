@@ -78,5 +78,20 @@
       "cluster_id",
       "actual_units"
     ]
+  },
+  "store_clusters.csv": {
+    "sha256": "dc0918d34c481b40b6e702793d20609d14d06596dc7e2210aa157b036dfe07d4",
+    "byte_size": 689,
+    "rows": 6,
+    "columns": [
+      "cluster_id",
+      "cluster_name",
+      "n_stores",
+      "city_tiers",
+      "climate_zone",
+      "region",
+      "avg_store_sqft",
+      "example_cities"
+    ]
   }
 }

@@ -19,7 +19,7 @@ REQUIRED_DATA_FILES = (
     "holiday_calendar.csv",
     "new_skus.csv",
 )
-MANIFEST_FILES = (*REQUIRED_DATA_FILES, "dev_truth.csv")
+MANIFEST_FILES = (*REQUIRED_DATA_FILES, "dev_truth.csv", "store_clusters.csv")
 
 
 def resolve_data_dir(data_dir: str | Path | None = None) -> Path:
@@ -84,15 +84,17 @@ def input_manifest(data_dir: Path) -> dict:
     return manifest
 
 
-def verify_inputs(data_dir: Path, manifest_path: Path) -> None:
-    """Verify data_dir CSVs match manifest_path; raise ValueError clearly if not."""
+def verify_inputs(data_dir: Path, manifest_path: Path, require_all: bool = False) -> None:
+    """Verify present data_dir CSVs against manifest_path (all pinned files if require_all=True)."""
     base = Path(data_dir)
     m_path = Path(manifest_path)
     if not m_path.is_file():
-        raise ValueError(
-            f"Input manifest not found at {m_path}; cannot verify that the input data matches "
-            "the data this project was built on."
-        )
+        if require_all:
+            raise ValueError(
+                f"The input data is not the data this project was built on: input manifest not found at {m_path}."
+            )
+        print(f"Input manifest not found at {m_path}; skipping input verification.")
+        return
     try:
         manifest = json.loads(m_path.read_text(encoding="utf-8"))
     except Exception as exc:
@@ -105,10 +107,12 @@ def verify_inputs(data_dir: Path, manifest_path: Path) -> None:
         expected_hash = str(expected.get("sha256", "<unknown>"))
         file_path = base / file_name
         if not file_path.is_file():
-            raise ValueError(
-                f"The input data is not the data this project was built on: missing '{file_name}' in {base} "
-                f"(expected sha256={expected_hash}, actual sha256=<missing>)."
-            )
+            if require_all:
+                raise ValueError(
+                    f"The input data is not the data this project was built on: missing '{file_name}' in {base} "
+                    f"(expected sha256={expected_hash}, actual sha256=<missing>)."
+                )
+            continue
         actual_hash = _hash_file_sha256(file_path)
         if actual_hash != expected_hash:
             raise ValueError(
