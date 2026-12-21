@@ -15,6 +15,7 @@ REPO_ROOT = ROOT.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import config as config_mod  # noqa: E402
 import data as data_mod  # noqa: E402
 import predict as predict_mod  # noqa: E402
 import run as run_mod  # noqa: E402
@@ -55,18 +56,19 @@ def test_rebuild_from_committed_artifacts_matches_submission_sha256(tmp_path: Pa
 
     data_mod.verify_inputs(pack_dir, MANIFEST_PATH)
 
-    bundle = predict_mod.load_model_bundle(predict_mod.DEFAULT_MODEL_PATH)
-    calibration = predict_mod.load_calibration_artifact(predict_mod.DEFAULT_CALIBRATION_PATH)
-    buy_ratios = predict_mod.load_buy_ratios(predict_mod.DEFAULT_BUY_RATIOS_PATH)
-    predict_mod.validate_artifact_set(bundle, calibration, buy_ratios)
-
     rebuilt_csv = tmp_path / "R4_predictions.csv"
-    _, out_path = predict_mod.predict_from_artifacts(
-        new_skus_path=pack_dir / "new_skus.csv",
+    # Use run.predict_from_saved_artifacts rather than predict.predict_from_artifacts because
+    # this is the shipped --from-artifacts route and the only one that takes buy ratios.
+    loaded = run_mod.predict_from_saved_artifacts(
+        data_dir=pack_dir,
         model_path=predict_mod.DEFAULT_MODEL_PATH,
         calibration_path=predict_mod.DEFAULT_CALIBRATION_PATH,
-        output_path=rebuilt_csv,
+        buy_ratios_path=predict_mod.DEFAULT_BUY_RATIOS_PATH,
+        submission_path=rebuilt_csv,
+        mode=config_mod.MODE,
+        expected_skus=predict_mod.EXPECTED_EVAL_SKUS,
     )
+    out_path = Path(loaded["artifacts"]["submission"])
 
     expected_sha = _sha256_bytes(COMMITTED_SUBMISSION)
     actual_sha = _sha256_bytes(out_path)
@@ -74,10 +76,16 @@ def test_rebuild_from_committed_artifacts_matches_submission_sha256(tmp_path: Pa
         expected_df = pd.read_csv(COMMITTED_SUBMISSION, dtype={"sku_id": str})
         actual_df = pd.read_csv(out_path, dtype={"sku_id": str})
         first_diff = _first_differing_cell(expected_df, actual_df)
-        pd.testing.assert_frame_equal(actual_df, expected_df)
+        try:
+            pd.testing.assert_frame_equal(actual_df, expected_df)
+        except AssertionError as exc:
+            raise AssertionError(
+                f"Serialization drift: rebuilt submission SHA-256 ({actual_sha}) differs from "
+                f"committed submission ({expected_sha}); first differing cell: {first_diff}\n{exc}"
+            ) from exc
         pytest.fail(
-            f"Rebuilt submission SHA-256 ({actual_sha}) differs from committed submission "
-            f"({expected_sha}); first differing cell: {first_diff}"
+            f"Serialization drift: rebuilt submission SHA-256 ({actual_sha}) differs from "
+            f"committed submission ({expected_sha}); parsed frames are equal ({first_diff})."
         )
 
 
