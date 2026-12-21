@@ -37,6 +37,7 @@ import validate_submission as validate_sub_mod
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED_DATA_FILES = data_mod.REQUIRED_DATA_FILES  # kept for callers and tests
 DEFAULT_EVALUATE_SCRIPT = validate_sub_mod.EVALUATE_SCRIPT
+DEFAULT_MANIFEST_PATH = Path(__file__).resolve().parent / "artifacts" / "input_manifest.json"
 
 
 class OfficialCheckError(RuntimeError):
@@ -447,6 +448,8 @@ def run_pipeline(
     compute_uncertainty: bool = True,
     verbose: bool = False,
     dev_preds_path: str | Path | None = None,
+    verify_inputs: bool = True,
+    manifest_path: str | Path = DEFAULT_MANIFEST_PATH,
 ) -> dict:
     """Execute end-to-end training, OOF conformal calibration, artifact persistence, and submission prediction.
 
@@ -466,6 +469,9 @@ def run_pipeline(
     )
     run_id = generate_run_id()
     paths = resolve_data_paths(data_dir)
+    if verify_inputs:
+        data_mod.verify_inputs(paths["data_dir"], Path(manifest_path))
+        print("Inputs verified against artifacts/input_manifest.json")
 
     # 1. Load unfiltered full-history attributes (e.g. 1,200 SKUs) for encoder & uncertainty.
     raw_history_attrs = load_raw_history_attrs(paths["sku_attributes_history"])
@@ -915,8 +921,36 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help=f"Forecasting mode (default: config.MODE={MODE!r}; only 'final' is permitted).",
     )
+    parser.add_argument(
+        "--manifest",
+        default=str(DEFAULT_MANIFEST_PATH),
+        help=f"Path to input_manifest.json (default: {DEFAULT_MANIFEST_PATH}).",
+    )
+    parser.add_argument(
+        "--write-manifest",
+        action="store_true",
+        help="Write FULL_CODE/artifacts/input_manifest.json from the resolved pack data directory and exit.",
+    )
+    parser.add_argument(
+        "--no-verify-inputs",
+        action="store_true",
+        help="Bypass data.verify_inputs() check against input_manifest.json.",
+    )
     args = parser.parse_args(argv)
     selected_mode = MODE if args.mode is None else args.mode
+
+    if args.write_manifest:
+        try:
+            resolved_dir = resolve_data_dir(args.data_dir)
+            manifest = data_mod.input_manifest(resolved_dir)
+            out_manifest = Path(args.manifest)
+            out_manifest.parent.mkdir(parents=True, exist_ok=True)
+            out_manifest.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        except (FileNotFoundError, ValueError, OSError) as exc:
+            print(f"ERROR: --write-manifest failed: {exc}", file=sys.stderr)
+            return 1
+        print(f"Wrote {out_manifest} ({len(manifest)} files)")
+        return 0
 
     if args.from_artifacts:
         try:
@@ -981,6 +1015,8 @@ def main(argv: list[str] | None = None) -> int:
             compute_uncertainty=not args.skip_uncertainty,
             verbose=args.verbose,
             dev_preds_path=dev_preds_out,
+            verify_inputs=not args.no_verify_inputs,
+            manifest_path=args.manifest,
         )
     except (FileNotFoundError, ValueError, RuntimeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

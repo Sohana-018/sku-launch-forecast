@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 from pathlib import Path
 
@@ -17,6 +19,7 @@ REQUIRED_DATA_FILES = (
     "holiday_calendar.csv",
     "new_skus.csv",
 )
+MANIFEST_FILES = (*REQUIRED_DATA_FILES, "dev_truth.csv")
 
 
 def resolve_data_dir(data_dir: str | Path | None = None) -> Path:
@@ -50,6 +53,78 @@ def resolve_data_dir(data_dir: str | Path | None = None) -> Path:
     raise FileNotFoundError(
         "Could not locate complete competition dataset. Searched: " + "; ".join(diagnostics)
     )
+
+
+def _hash_file_sha256(path: Path) -> str:
+    """Compute SHA-256 hex digest from raw file bytes."""
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while chunk := fh.read(1024 * 1024):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def input_manifest(data_dir: Path) -> dict:
+    """Return {file_name: {sha256, byte_size, rows, columns}} for the pack CSVs."""
+    base = Path(data_dir)
+    manifest: dict[str, dict] = {}
+    for file_name in MANIFEST_FILES:
+        file_path = base / file_name
+        if not file_path.is_file():
+            raise FileNotFoundError(
+                f"Cannot build input manifest: missing '{file_name}' in {base}."
+            )
+        frame = pd.read_csv(file_path, dtype=str, keep_default_na=False)
+        manifest[file_name] = {
+            "sha256": _hash_file_sha256(file_path),
+            "byte_size": int(file_path.stat().st_size),
+            "rows": int(len(frame)),
+            "columns": [str(col) for col in frame.columns],
+        }
+    return manifest
+
+
+def verify_inputs(data_dir: Path, manifest_path: Path) -> None:
+    """Verify data_dir CSVs match manifest_path; raise ValueError clearly if not."""
+    base = Path(data_dir)
+    m_path = Path(manifest_path)
+    if not m_path.is_file():
+        raise ValueError(
+            f"Input manifest not found at {m_path}; cannot verify that the input data matches "
+            "the data this project was built on."
+        )
+    try:
+        manifest = json.loads(m_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise ValueError(
+            f"Could not read input manifest at {m_path} ({type(exc).__name__}: {exc}); "
+            "cannot verify that the input data matches the data this project was built on."
+        ) from exc
+
+    for file_name, expected in manifest.items():
+        expected_hash = str(expected.get("sha256", "<unknown>"))
+        file_path = base / file_name
+        if not file_path.is_file():
+            raise ValueError(
+                f"The input data is not the data this project was built on: missing '{file_name}' in {base} "
+                f"(expected sha256={expected_hash}, actual sha256=<missing>)."
+            )
+        actual_hash = _hash_file_sha256(file_path)
+        if actual_hash != expected_hash:
+            raise ValueError(
+                f"The input data is not the data this project was built on: '{file_name}' hash mismatch "
+                f"(expected sha256={expected_hash}, actual sha256={actual_hash})."
+            )
+        if "rows" in expected:
+            frame = pd.read_csv(file_path, dtype=str, keep_default_na=False)
+            actual_rows = int(len(frame))
+            expected_rows = int(expected["rows"])
+            if actual_rows != expected_rows:
+                raise ValueError(
+                    f"The input data is not the data this project was built on: '{file_name}' row count mismatch "
+                    f"(expected rows={expected_rows}, actual rows={actual_rows}; "
+                    f"expected sha256={expected_hash}, actual sha256={actual_hash})."
+                )
 
 
 def _default_data_dir() -> Path:

@@ -144,6 +144,17 @@ python run.py --mode final --require-official-check \
     --evaluate-script "<path to pack>/evaluate.py"
 ```
 
+**Input manifest & rebuild verification:**
+
+`FULL_CODE/artifacts/input_manifest.json` pins the organiser pack CSVs (`sku_attributes_history.csv`, `weekly_sales_history.csv`, `holiday_calendar.csv`, `new_skus.csv`, and `dev_truth.csv`) by SHA-256 hash, byte size, row count, and columns. `run_pipeline()` checks inputs against it automatically on every run (pass `verify_inputs=False` or `--no-verify-inputs` when testing on synthetic data). Regenerate the manifest from the pack with:
+
+```bash
+cd FULL_CODE
+python run.py --write-manifest
+```
+
+Run `python -m pytest tests/test_rebuild_identical.py -q` (from inside `FULL_CODE/`) to verify input hashes against the manifest and prove that `predict.predict_from_artifacts()` still rebuilds `submission/R4_predictions.csv` with an identical SHA-256 from this code.
+
 **Dashboard:**
 
 ```bash

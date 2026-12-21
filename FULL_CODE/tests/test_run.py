@@ -264,6 +264,7 @@ def test_run_pipeline_uses_full_history_encoder_and_eligible_pool(
         submission_path=sub_out,
         n_splits=config.CV_FOLDS,
         expected_skus=10,
+        verify_inputs=False,
     )
 
     assert summary["mode"] == "final"
@@ -350,6 +351,7 @@ sys.exit(0)
         "--output", str(sub_out),
         "--evaluate-script", str(mock_eval),
         "--require-official-check",
+        "--no-verify-inputs",
     ])
     assert rc == 0
     captured = capsys.readouterr().out
@@ -378,6 +380,7 @@ sys.exit(0)
         "--output", str(sub_out),
         "--evaluate-script", str(failing_eval),
         "--require-official-check",
+        "--no-verify-inputs",
     ])
     assert fail_rc == 1
     fail_err = capsys.readouterr().err
@@ -413,6 +416,7 @@ def test_no_dev_truth_leakage_and_oof_calibration_equivalence(
         submission_path=tmp_path / "s1" / "R4_predictions.csv",
         n_splits=5,
         expected_skus=8,
+        verify_inputs=False,
     )
     truth_summary = run_mod.run_pipeline(
         data_dir=corrupted_truth_dir,
@@ -421,6 +425,7 @@ def test_no_dev_truth_leakage_and_oof_calibration_equivalence(
         submission_path=tmp_path / "s2" / "R4_predictions.csv",
         n_splits=5,
         expected_skus=8,
+        verify_inputs=False,
     )
 
     assert truth_summary["calibration_report"]["q"] == pytest.approx(
@@ -451,7 +456,7 @@ def test_run_errors_on_missing_inputs_and_baseline_mode(tmp_path: Path):
     )
 
     with pytest.raises(ValueError, match="final"):
-        run_mod.run_pipeline(data_dir=dataset_dir, mode="baseline", expected_skus=4)
+        run_mod.run_pipeline(data_dir=dataset_dir, mode="baseline", expected_skus=4, verify_inputs=False)
 
     with pytest.raises(FileNotFoundError, match="Official evaluator"):
         run_mod.run_pipeline(
@@ -463,6 +468,7 @@ def test_run_errors_on_missing_inputs_and_baseline_mode(tmp_path: Path):
             expected_skus=4,
             evaluate_script=tmp_path / "missing_evaluate.py",
             require_official_check=True,
+            verify_inputs=False,
         )
 
     # Missing file returns exit code 1 cleanly without fabricating data
@@ -473,6 +479,7 @@ def test_run_errors_on_missing_inputs_and_baseline_mode(tmp_path: Path):
         "--calibration-out", str(tmp_path / "c2.json"),
         "--output", str(tmp_path / "sub2.csv"),
         "--expected-skus", "4",
+        "--no-verify-inputs",
     ])
     assert rc == 1
 
@@ -495,6 +502,7 @@ def test_explicit_final_mode_in_run_ignores_conflicting_global_mode(
         submission_path=tmp_path / "ref" / "sub.csv",
         mode="final",
         expected_skus=6,
+        verify_inputs=False,
     )
     ref_sub = pd.read_csv(tmp_path / "ref" / "sub.csv", dtype={"sku_id": str})
 
@@ -511,6 +519,7 @@ def test_explicit_final_mode_in_run_ignores_conflicting_global_mode(
         submission_path=tmp_path / "override" / "sub.csv",
         mode="final",
         expected_skus=6,
+        verify_inputs=False,
     )
     assert summary["mode"] == "final"
     assert summary["calibration_report"]["q"] == pytest.approx(
@@ -533,6 +542,7 @@ def test_explicit_final_mode_in_run_ignores_conflicting_global_mode(
         "--output", str(cli_sub),
         "--expected-skus", "6",
         "--mode", "final",
+        "--no-verify-inputs",
     ])
     assert rc_explicit == 0
     pd.testing.assert_frame_equal(pd.read_csv(cli_sub, dtype={"sku_id": str}), ref_sub)
@@ -543,6 +553,7 @@ def test_explicit_final_mode_in_run_ignores_conflicting_global_mode(
         "--calibration-out", str(tmp_path / "fail" / "cal.json"),
         "--output", str(tmp_path / "fail" / "sub.csv"),
         "--expected-skus", "6",
+        "--no-verify-inputs",
     ])
     assert rc_default == 1
 
@@ -626,6 +637,7 @@ def test_run_pipeline_generates_unique_run_id_and_rejects_cross_run_pairing(
         percentile=70.0,
         target_coverage=0.80,
         expected_skus=6,
+        verify_inputs=False,
     )
 
     r2_model = tmp_path / "r2" / "model_bundle.joblib"
@@ -641,6 +653,7 @@ def test_run_pipeline_generates_unique_run_id_and_rejects_cross_run_pairing(
         percentile=70.0,
         target_coverage=0.80,
         expected_skus=6,
+        verify_inputs=False,
     )
 
     assert s1["run_id"] != s2["run_id"]
@@ -731,6 +744,7 @@ sys.exit(0)
         "--output", str(sub_pass),
         "--expected-skus", "6",
         "--require-official-check",
+        "--no-verify-inputs",
     ])
     assert rc_pass == 0
     out_pass = capsys.readouterr().out
@@ -758,6 +772,7 @@ sys.exit(0)
         "--output", str(tmp_path / "fail_eval" / "R4_predictions.csv"),
         "--expected-skus", "6",
         "--evaluate-script", str(bad_eval),
+        "--no-verify-inputs",
     ])
     assert rc_fail == 1
     captured_fail = capsys.readouterr()
@@ -777,6 +792,7 @@ sys.exit(0)
         "--expected-skus", "6",
         "--evaluate-script", str(missing_eval),
         "--require-official-check",
+        "--no-verify-inputs",
     ])
     assert rc_req_missing == 1
     req_err = capsys.readouterr().err
@@ -792,6 +808,7 @@ sys.exit(0)
         "--output", str(sub_skip),
         "--expected-skus", "6",
         "--evaluate-script", str(missing_eval),
+        "--no-verify-inputs",
     ])
     assert rc_skip == 0
     out_skip = capsys.readouterr().out
@@ -822,6 +839,7 @@ def test_pipeline_writes_validated_buy_ratio_artifact_paired_with_run(
         submission_path=tmp_path / "sub" / "R4_predictions.csv",
         n_splits=5,
         expected_skus=6,
+        verify_inputs=False,
     )
 
     # Default location: beside the model bundle, never the repo artifacts/ folder
@@ -943,6 +961,7 @@ def test_dev_holdout_cli_reports_honest_before_after(
         "--skip-uncertainty",
         "--dev-holdout-out", str(dev_out),
         "--dev-truth", str(truth),
+        "--no-verify-inputs",
     ])
     out = capsys.readouterr().out
     assert rc == 0
@@ -1008,6 +1027,7 @@ def test_dev_holdout_dev_preds_out_is_additive_only(
         "--skip-uncertainty",
         "--dev-holdout-out", str(dev_out_plain),
         "--dev-truth", str(truth),
+        "--no-verify-inputs",
     ])
     assert rc_plain == 0
 
@@ -1023,6 +1043,7 @@ def test_dev_holdout_dev_preds_out_is_additive_only(
         "--dev-holdout-out", str(dev_out_with_preds),
         "--dev-preds-out", str(dev_preds_out),
         "--dev-truth", str(truth),
+        "--no-verify-inputs",
     ])
     out_both = capsys.readouterr().out
     assert rc_both == 0
@@ -1053,6 +1074,7 @@ def test_dev_holdout_dev_preds_out_is_additive_only(
         "--skip-uncertainty",
         "--dev-preds-out", str(solo_preds),
         "--dev-truth", str(truth),
+        "--no-verify-inputs",
     ])
     assert rc_solo == 0
     pd.testing.assert_frame_equal(preds_df, pd.read_csv(solo_preds, dtype={"sku_id": str}))
