@@ -12,6 +12,7 @@ import {
   type OverrideRecord,
 } from "../lib/buyPlan";
 import { costAtQuantity } from "../lib/cost";
+import { useDecisions } from "../lib/decisions";
 import { useFilters, type ProductSummaryRow } from "../lib/filters";
 import {
   formatCost,
@@ -36,6 +37,7 @@ export default function BuyPlan({
   filteredRows: readonly ProductSummaryRow[];
 }) {
   const { cu, co } = useFilters();
+  const [decisions, setDecision] = useDecisions();
   const [overrideHistory, setOverrideHistory] = useState<OverrideRecord[]>([]);
   const [saveMessage, setSaveMessage] = useState<string>("");
   const [draft, setDraft] = useState<DraftInputs | null>(null);
@@ -54,33 +56,40 @@ export default function BuyPlan({
         if (candidate.sku_id === draft.skuId) return candidate;
       }
     }
+    for (const candidate of filteredRows) {
+      if (decisions[candidate.sku_id]?.decision === "override") {
+        return candidate;
+      }
+    }
     return filteredRows[0];
-  }, [filteredRows, draft]);
+  }, [filteredRows, draft, decisions]);
 
   const activeDraft: DraftInputs = useMemo(() => {
     if (draft && selectedRow && draft.skuId === selectedRow.sku_id) {
       return draft;
     }
     const saved = selectedRow ? overridesBySku.get(selectedRow.sku_id) : undefined;
+    const storedDecision = selectedRow ? decisions[selectedRow.sku_id] : undefined;
     return {
       skuId: selectedRow?.sku_id ?? "",
       yourQty: saved ? saved.your_qty : selectedRow?.buy_qty ?? 0,
       packSize: saved ? saved.pack_size : sanitizePackSize(selectedRow?.pack_size ?? 1),
       minOrder: saved ? saved.min_order : sanitizeMinOrder(selectedRow?.min_order ?? 0),
       budget: 0,
-      note: saved?.note ?? "",
+      note: saved?.note ?? storedDecision?.note ?? "",
     };
-  }, [draft, selectedRow, overridesBySku]);
+  }, [draft, selectedRow, overridesBySku, decisions]);
 
   function selectSku(row: ProductSummaryRow) {
     const saved = overridesBySku.get(row.sku_id);
+    const storedDecision = decisions[row.sku_id];
     setDraft({
       skuId: row.sku_id,
       yourQty: saved ? saved.your_qty : row.buy_qty,
       packSize: saved ? saved.pack_size : sanitizePackSize(row.pack_size),
       minOrder: saved ? saved.min_order : sanitizeMinOrder(row.min_order),
       budget: activeDraft.budget,
-      note: saved?.note ?? "",
+      note: saved?.note ?? storedDecision?.note ?? "",
     });
     setSaveMessage("");
   }
@@ -121,6 +130,7 @@ export default function BuyPlan({
 
   function handleSaveOverride() {
     if (!selectedRow) return;
+    const trimmedNote = activeDraft.note.trim();
     const record: OverrideRecord = {
       sku_id: selectedRow.sku_id,
       recommended,
@@ -131,14 +141,19 @@ export default function BuyPlan({
       min_order: minOrder,
       cost_at_your_qty: costAtOrdered.expected_cost,
       cost_at_recommended: costAtRecommended.expected_cost,
-      note: activeDraft.note.trim(),
+      note: trimmedNote,
     };
     setOverrideHistory((prev) => [...prev, record]);
+    setDecision(selectedRow.sku_id, {
+      decision: "override",
+      note: trimmedNote,
+      at: new Date().toISOString(),
+    });
     setSaveMessage(`Override saved for ${selectedRow.sku_id}: ${formatUnits(orderedQty)} units ordered.`);
   }
 
   function handleDownloadCsv() {
-    const csv = buildBuyPlanCsv(filteredRows, overridesBySku, cu, co);
+    const csv = buildBuyPlanCsv(filteredRows, overridesBySku, cu, co, decisions);
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
