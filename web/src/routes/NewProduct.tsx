@@ -1,8 +1,56 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
+import {
+  Area,
+  AreaChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
 import { useArtifacts } from "../lib/ArtifactsContext";
-import { formatUnits } from "../lib/format";
+import { formatUnits, roundUnits } from "../lib/format";
 import type { ProductRow } from "../lib/types";
+
+const API_BASE = String(import.meta.env.VITE_API_URL ?? "").replace(/\/$/, "");
+
+interface ApiOptionsResponse {
+  options: Record<
+    string,
+    Record<
+      string,
+      {
+        colours: string[];
+        materials: string[];
+        price: { min: number; typical_low: number; typical_high: number; max: number };
+      }
+    >
+  >;
+  launch_window: { first: string | null; last: string | null };
+}
+
+interface PredictOneWeek {
+  week: number;
+  week_start: string;
+  p10: number;
+  p50: number;
+  p90: number;
+  holidays: string[];
+  holiday_units: number;
+}
+
+interface PredictOneResult {
+  sku_id: string;
+  sku_name: string;
+  product: Record<string, unknown>;
+  weeks: PredictOneWeek[];
+  total: { p10: number; p50: number; p90: number };
+  buy: { buy_qty?: number; ratio_used?: number } | number;
+  neighbours: { sku_id: string; sku_name: string; distance: number; units_8wk: number }[];
+  confidence: { score: number; level: string; reasons: string[]; rank?: number };
+  warnings: string[];
+}
 
 interface SelectionState {
   category: string;
@@ -60,21 +108,76 @@ function formatLaunchMonth(key: string): string {
   return `${MONTH_NAMES[monthIdx]} ${year}`;
 }
 
-function campaignValue(row: ProductRow): string {
-  return row.marketing_spend_flag === 1 ? "1" : "0";
-}
-
-function formatCampaign(val: string): string {
-  return val === "1" ? "Yes (launch campaign)" : "No (organic launch)";
-}
-
 function uniqueSorted(values: string[]): string[] {
   return Array.from(new Set(values.filter(Boolean))).sort((a, b) => a.localeCompare(b));
 }
 
+function extractBuyQty(buy: PredictOneResult["buy"]): number {
+  if (typeof buy === "number") return buy;
+  return Number(buy?.buy_qty ?? 0);
+}
+
 export default function NewProduct() {
   const { data } = useArtifacts();
+  const [mode, setMode] = useState<"create" | "browse">("create");
+
+  // Live API state
+  const [apiStatus, setApiStatus] = useState<"checking" | "online" | "offline">("checking");
+  const [apiOptions, setApiOptions] = useState<ApiOptionsResponse["options"]>({});
+  const [launchWindow, setLaunchWindow] = useState<{ first: string | null; last: string | null }>({
+    first: null,
+    last: null,
+  });
+
+  // Free-entry form state
+  const [skuName, setSkuName] = useState("");
+  const [category, setCategory] = useState("");
+  const [subCategory, setSubCategory] = useState("");
+  const [colour, setColour] = useState("");
+  const [material, setMaterial] = useState("");
+  const [priceInr, setPriceInr] = useState("999");
+  const [brandTier, setBrandTier] = useState("national_brand");
+  const [launchDate, setLaunchDate] = useState("2026-07-06");
+  const [campaignFlag, setCampaignFlag] = useState("0");
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [liveResult, setLiveResult] = useState<PredictOneResult | null>(null);
+  const [createdHistory, setCreatedHistory] = useState<PredictOneResult[]>([]);
+
+  // Existing 150-SKU lookup state
   const [sel, setSel] = useState<SelectionState>(EMPTY_SELECTION);
+
+  useEffect(() => {
+    let active = true;
+    async function probe() {
+      try {
+        const res = await fetch(`${API_BASE}/api/options`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = (await res.json()) as ApiOptionsResponse;
+        if (!active) return;
+        setApiOptions(json.options ?? {});
+        setLaunchWindow(json.launch_window ?? { first: null, last: null });
+        setApiStatus("online");
+        const cats = Object.keys(json.options ?? {}).sort();
+        if (cats.length > 0) {
+          setCategory((prev) => prev || cats[0]);
+          const firstSubs = Object.keys(json.options[cats[0]] ?? {}).sort();
+          if (firstSubs.length > 0) {
+            setSubCategory((prev) => prev || firstSubs[0]);
+          }
+        }
+        if (json.launch_window?.first) {
+          setLaunchDate((prev) => prev || json.launch_window.first || "2026-07-06");
+        }
+      } catch {
+        if (active) setApiStatus("offline");
+      }
+    }
+    void probe();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const products = useMemo(() => data?.products ?? [], [data]);
   const summaryBySku = useMemo(() => {
@@ -88,16 +191,36 @@ export default function NewProduct() {
     return map;
   }, [data]);
 
-  // Narrow option lists sequentially from top to bottom on every render.
-  const categoryOptions = useMemo(
-    () => uniqueSorted(products.map((p) => p.category)),
-    [products],
+  // Options for Create mode (prefers live API options, falls back to products.csv values).
+  const createCategories = useMemo(() => {
+    const keys = Object.keys(apiOptions);
+    return keys.length > 0 ? keys.sort() : uniqueSorted(products.map((p) => p.category));
+  }, [apiOptions, products]);
+
+  const createSubCategories = useMemo(() => {
+    if (category && apiOptions[category]) {
+      return Object.keys(apiOptions[category]).sort();
+    }
+    const pool = category ? products.filter((p) => p.category === category) : products;
+    return uniqueSorted(pool.map((p) => p.sub_category));
+  }, [apiOptions, category, products]);
+
+  const selectedMeta = category && subCategory ? apiOptions[category]?.[subCategory] : undefined;
+  const colourSuggestions = useMemo(
+    () => selectedMeta?.colours ?? uniqueSorted(products.map((p) => p.colour)),
+    [selectedMeta, products],
   );
+  const materialSuggestions = useMemo(
+    () => selectedMeta?.materials ?? uniqueSorted(products.map((p) => p.material)),
+    [selectedMeta, products],
+  );
+
+  // Cascading lookup options (Browse mode).
+  const categoryOptions = useMemo(() => uniqueSorted(products.map((p) => p.category)), [products]);
   const afterCategory = useMemo(
     () => (sel.category ? products.filter((p) => p.category === sel.category) : products),
     [products, sel.category],
   );
-
   const subCategoryOptions = useMemo(
     () => uniqueSorted(afterCategory.map((p) => p.sub_category)),
     [afterCategory],
@@ -109,7 +232,6 @@ export default function NewProduct() {
         : afterCategory,
     [afterCategory, sel.subCategory],
   );
-
   const colourOptions = useMemo(
     () => uniqueSorted(afterSubCategory.map((p) => p.colour)),
     [afterSubCategory],
@@ -119,7 +241,6 @@ export default function NewProduct() {
       sel.colour ? afterSubCategory.filter((p) => p.colour === sel.colour) : afterSubCategory,
     [afterSubCategory, sel.colour],
   );
-
   const materialOptions = useMemo(
     () => uniqueSorted(afterColour.map((p) => p.material)),
     [afterColour],
@@ -128,7 +249,6 @@ export default function NewProduct() {
     () => (sel.material ? afterColour.filter((p) => p.material === sel.material) : afterColour),
     [afterColour, sel.material],
   );
-
   const priceBandOptions = useMemo(
     () => uniqueSorted(afterMaterial.map((p) => p.price_band)),
     [afterMaterial],
@@ -140,7 +260,6 @@ export default function NewProduct() {
         : afterMaterial,
     [afterMaterial, sel.priceBand],
   );
-
   const launchMonthOptions = useMemo(
     () => uniqueSorted(afterPriceBand.map((p) => getLaunchMonthKey(p.launch_date))),
     [afterPriceBand],
@@ -152,267 +271,577 @@ export default function NewProduct() {
         : afterPriceBand,
     [afterPriceBand, sel.launchMonth],
   );
-
   const campaignOptions = useMemo(
-    () => uniqueSorted(afterLaunchMonth.map(campaignValue)),
+    () => uniqueSorted(afterLaunchMonth.map((r: ProductRow) => (r.marketing_spend_flag === 1 ? "1" : "0"))),
     [afterLaunchMonth],
   );
   const matches = useMemo(
     () =>
       sel.campaign
-        ? afterLaunchMonth.filter((p) => campaignValue(p) === sel.campaign)
+        ? afterLaunchMonth.filter((p) => (p.marketing_spend_flag === 1 ? "1" : "0") === sel.campaign)
         : afterLaunchMonth,
     [afterLaunchMonth, sel.campaign],
   );
 
-  const hasAnySelection = Object.values(sel).some(Boolean);
   const exactMatch = matches.length === 1 ? matches[0] : null;
   const exactSummary = exactMatch ? summaryBySku.get(exactMatch.sku_id) : undefined;
+  const hasAnySelection = Object.values(sel).some(Boolean);
 
-  function updateField<K extends keyof SelectionState>(key: K, value: SelectionState[K]) {
-    setSel((prev) => ({ ...prev, [key]: value }));
+  async function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    setSubmitError(null);
+    setSubmitting(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/predict-one`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sku_name: skuName.trim(),
+          category,
+          sub_category: subCategory,
+          colour: colour.trim() || "Black",
+          material: material.trim() || "Cotton",
+          price_inr: Number(priceInr),
+          brand_tier: brandTier,
+          launch_date: launchDate,
+          marketing_spend_flag: Number(campaignFlag),
+        }),
+      });
+      const json = (await res.json()) as PredictOneResult & { error?: string };
+      if (!res.ok) {
+        throw new Error(json.error ?? `Request failed (HTTP ${res.status})`);
+      }
+      setLiveResult(json);
+      setCreatedHistory((prev) => [json, ...prev]);
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSubmitting(false);
+    }
   }
+
+  const liveChartData = (liveResult?.weeks ?? []).map((w) => ({
+    week: `W${w.week}`,
+    p50: roundUnits(w.p50),
+    band: [roundUnits(w.p10), roundUnits(w.p90)] as [number, number],
+  }));
 
   return (
     <section className="page-section">
       <header className="hero">
-        <span className="hero-kicker">Catalogue lookup</span>
-        <h1>New launch</h1>
+        <span className="hero-kicker">Single-SKU forecasting</span>
+        <h1>Add new product</h1>
         <p>
-          These are the {formatUnits(products.length)} incoming products with precomputed
-          forecasts, so the form selects among them rather than inventing a product.
+          {mode === "create"
+            ? "Enter attributes for a brand-new product to generate a unique SKU ID and live 8-week forecast."
+            : `These are the ${formatUnits(products.length)} incoming products with precomputed forecasts, so the form selects among them rather than inventing a product.`}
         </p>
       </header>
 
-      <section className="panel" aria-labelledby="new-product-form-heading">
-        <div className="panel-header">
-          <div>
-            <h2 id="new-product-form-heading">Filter by product attributes</h2>
-            <p className="panel-caption">
-              {formatUnits(matches.length)}{" "}
-              {matches.length === 1 ? "matching product" : "matching products"} remaining
-            </p>
-          </div>
-          {hasAnySelection && (
-            <button
-              type="button"
-              className="btn-secondary btn-sm"
-              onClick={() => setSel(EMPTY_SELECTION)}
-            >
-              Reset
-            </button>
-          )}
-        </div>
-
-        <div className="selector-grid">
-          <label className="filter-field">
-            <span className="filter-label">Category</span>
-            <select
-              value={sel.category}
-              onChange={(e) => updateField("category", e.target.value)}
-            >
-              <option value="">Any category</option>
-              {categoryOptions.map((opt) => (
-                <option key={opt} value={opt}>
-                  {formatLabel(opt)}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label className="filter-field">
-            <span className="filter-label">Sub-category</span>
-            <select
-              value={sel.subCategory}
-              onChange={(e) => updateField("subCategory", e.target.value)}
-            >
-              <option value="">Any sub-category</option>
-              {subCategoryOptions.map((opt) => (
-                <option key={opt} value={opt}>
-                  {formatLabel(opt)}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label className="filter-field">
-            <span className="filter-label">Colour</span>
-            <select
-              value={sel.colour}
-              onChange={(e) => updateField("colour", e.target.value)}
-            >
-              <option value="">Any colour</option>
-              {colourOptions.map((opt) => (
-                <option key={opt} value={opt}>
-                  {opt}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label className="filter-field">
-            <span className="filter-label">Material</span>
-            <select
-              value={sel.material}
-              onChange={(e) => updateField("material", e.target.value)}
-            >
-              <option value="">Any material</option>
-              {materialOptions.map((opt) => (
-                <option key={opt} value={opt}>
-                  {opt}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label className="filter-field">
-            <span className="filter-label">Price band</span>
-            <select
-              value={sel.priceBand}
-              onChange={(e) => updateField("priceBand", e.target.value)}
-            >
-              <option value="">Any price band</option>
-              {priceBandOptions.map((opt) => (
-                <option key={opt} value={opt}>
-                  {formatLabel(opt)}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label className="filter-field">
-            <span className="filter-label">Launch month</span>
-            <select
-              value={sel.launchMonth}
-              onChange={(e) => updateField("launchMonth", e.target.value)}
-            >
-              <option value="">Any launch month</option>
-              {launchMonthOptions.map((opt) => (
-                <option key={opt} value={opt}>
-                  {formatLaunchMonth(opt)}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label className="filter-field">
-            <span className="filter-label">Launch campaign</span>
-            <select
-              value={sel.campaign}
-              onChange={(e) => updateField("campaign", e.target.value)}
-            >
-              <option value="">Either</option>
-              {campaignOptions.map((opt) => (
-                <option key={opt} value={opt}>
-                  {formatCampaign(opt)}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-      </section>
-
-      {matches.length === 0 && (
-        <section className="panel empty-state" role="status">
-          <h2>No matching product</h2>
-          <p>No incoming SKU matches that combination of attributes.</p>
+      <div className="panel-header">
+        <div className="segmented-toggle" role="group" aria-label="New product mode">
           <button
             type="button"
-            className="btn-primary"
-            onClick={() => setSel(EMPTY_SELECTION)}
+            className={mode === "create" ? "seg-btn is-active" : "seg-btn"}
+            onClick={() => setMode("create")}
           >
-            Reset
+            Create new product
           </button>
-        </section>
+          <button
+            type="button"
+            className={mode === "browse" ? "seg-btn is-active" : "seg-btn"}
+            onClick={() => setMode("browse")}
+          >
+            Browse existing ({formatUnits(products.length)})
+          </button>
+        </div>
+
+        <span
+          className={
+            apiStatus === "online"
+              ? "badge badge-ok"
+              : apiStatus === "offline"
+                ? "badge badge-warn"
+                : "panel-caption"
+          }
+        >
+          {apiStatus === "online"
+            ? "Live model API connected"
+            : apiStatus === "offline"
+              ? "Live API offline"
+              : "Checking API..."}
+        </span>
+      </div>
+
+      {mode === "create" && (
+        <>
+          {apiStatus === "offline" && (
+            <section className="panel empty-state" role="status">
+              <p>
+                To run live forecasts for a brand-new product, start the local Python API in a
+                terminal: <code>.venv\Scripts\python.exe FULL_CODE\api.py</code>
+              </p>
+              <button
+                type="button"
+                className="btn-secondary btn-sm"
+                onClick={() => setMode("browse")}
+              >
+                Browse the {formatUnits(products.length)} precomputed SKUs instead
+              </button>
+            </section>
+          )}
+
+          <form className="panel" onSubmit={handleSubmit}>
+            <div className="panel-header">
+              <div>
+                <h2>Product details</h2>
+                <p className="panel-caption">
+                  A unique SKU ID (SKU-XXXXXXXX) is generated automatically on submit.
+                </p>
+              </div>
+              <button
+                type="submit"
+                className="btn-primary"
+                disabled={submitting || apiStatus !== "online"}
+              >
+                {submitting ? "Forecasting..." : "Generate forecast"}
+              </button>
+            </div>
+
+            <div className="selector-grid">
+              <label className="filter-field">
+                <span className="filter-label">Product name</span>
+                <input
+                  type="text"
+                  placeholder="e.g. Cotton Block Print Kurta - Maroon"
+                  value={skuName}
+                  onChange={(e) => setSkuName(e.target.value)}
+                />
+              </label>
+
+              <label className="filter-field">
+                <span className="filter-label">Category</span>
+                <select
+                  value={category}
+                  onChange={(e) => {
+                    const nextCat = e.target.value;
+                    setCategory(nextCat);
+                    const nextSubs = apiOptions[nextCat] ? Object.keys(apiOptions[nextCat]).sort() : [];
+                    setSubCategory(nextSubs[0] ?? "");
+                  }}
+                >
+                  {createCategories.map((c) => (
+                    <option key={c} value={c}>
+                      {formatLabel(c)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="filter-field">
+                <span className="filter-label">Sub-category</span>
+                <select value={subCategory} onChange={(e) => setSubCategory(e.target.value)}>
+                  {createSubCategories.map((s) => (
+                    <option key={s} value={s}>
+                      {formatLabel(s)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="filter-field">
+                <span className="filter-label">Colour</span>
+                <input
+                  type="text"
+                  list="new-product-colours"
+                  placeholder="e.g. Maroon"
+                  value={colour}
+                  onChange={(e) => setColour(e.target.value)}
+                />
+                <datalist id="new-product-colours">
+                  {colourSuggestions.map((c) => (
+                    <option key={c} value={c} />
+                  ))}
+                </datalist>
+              </label>
+
+              <label className="filter-field">
+                <span className="filter-label">Material</span>
+                <input
+                  type="text"
+                  list="new-product-materials"
+                  placeholder="e.g. Cotton"
+                  value={material}
+                  onChange={(e) => setMaterial(e.target.value)}
+                />
+                <datalist id="new-product-materials">
+                  {materialSuggestions.map((m) => (
+                    <option key={m} value={m} />
+                  ))}
+                </datalist>
+              </label>
+
+              <label className="filter-field">
+                <span className="filter-label">Price (₹)</span>
+                <input
+                  type="number"
+                  min={1}
+                  step={1}
+                  required
+                  value={priceInr}
+                  onChange={(e) => setPriceInr(e.target.value)}
+                />
+                {selectedMeta?.price && selectedMeta.price.max > 0 && (
+                  <span className="panel-caption">
+                    Typical ₹{formatUnits(selectedMeta.price.typical_low)}–₹
+                    {formatUnits(selectedMeta.price.typical_high)}
+                  </span>
+                )}
+              </label>
+
+              <label className="filter-field">
+                <span className="filter-label">Brand tier</span>
+                <select value={brandTier} onChange={(e) => setBrandTier(e.target.value)}>
+                  <option value="private_label">Private label</option>
+                  <option value="national_brand">National brand</option>
+                  <option value="premium_brand">Premium brand</option>
+                </select>
+              </label>
+
+              <label className="filter-field">
+                <span className="filter-label">Launch date</span>
+                <input
+                  type="date"
+                  required
+                  min={launchWindow.first ?? undefined}
+                  max={launchWindow.last ?? undefined}
+                  value={launchDate}
+                  onChange={(e) => setLaunchDate(e.target.value)}
+                />
+              </label>
+
+              <label className="filter-field">
+                <span className="filter-label">Launch campaign</span>
+                <select value={campaignFlag} onChange={(e) => setCampaignFlag(e.target.value)}>
+                  <option value="0">No (organic launch)</option>
+                  <option value="1">Yes (launch campaign)</option>
+                </select>
+              </label>
+            </div>
+
+            {submitError && (
+              <p className="budget-warning" role="alert" style={{ marginTop: 12 }}>
+                {submitError}
+              </p>
+            )}
+          </form>
+
+          {liveResult && (
+            <section className="panel" aria-labelledby="live-result-heading">
+              <div className="panel-header">
+                <div>
+                  <h2 id="live-result-heading">{liveResult.sku_name}</h2>
+                  <p className="panel-caption">
+                    Generated ID: <strong>{liveResult.sku_id}</strong> · Confidence:{" "}
+                    {liveResult.confidence.level} ({formatUnits(liveResult.confidence.score, { decimals: 1 })})
+                  </p>
+                </div>
+              </div>
+
+              <div className="metric-bar" style={{ marginBottom: 14 }}>
+                <div className="metric-cell">
+                  <span className="metric-label">Low (P10)</span>
+                  <strong className="metric-value">{formatUnits(liveResult.total.p10)}</strong>
+                  <span className="metric-sub">8-week units</span>
+                </div>
+                <div className="metric-cell">
+                  <span className="metric-label">Expected (P50)</span>
+                  <strong className="metric-value">{formatUnits(liveResult.total.p50)}</strong>
+                  <span className="metric-sub">middle estimate</span>
+                </div>
+                <div className="metric-cell">
+                  <span className="metric-label">High (P90)</span>
+                  <strong className="metric-value">{formatUnits(liveResult.total.p90)}</strong>
+                  <span className="metric-sub">8-week units</span>
+                </div>
+                <div className="metric-cell">
+                  <span className="metric-label">Recommended buy</span>
+                  <strong className="metric-value">{formatUnits(extractBuyQty(liveResult.buy))}</strong>
+                  <span className="metric-sub">cost-aware order</span>
+                </div>
+              </div>
+
+              {liveResult.warnings.length > 0 && (
+                <div className="budget-warning" style={{ marginBottom: 12 }}>
+                  {liveResult.warnings.join(" · ")}
+                </div>
+              )}
+
+              <div className="chart-panel-body" style={{ height: 220 }}>
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={liveChartData} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="2 2" vertical={false} stroke="var(--grid-line)" />
+                    <XAxis dataKey="week" tick={{ fontSize: 12, fill: "var(--text-subtle)" }} />
+                    <YAxis
+                      tickFormatter={(v: number) => formatUnits(v)}
+                      tick={{ fontSize: 11, fill: "var(--text-subtle)" }}
+                    />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: "var(--card-elevated)",
+                        border: "1px solid var(--border-strong)",
+                        borderRadius: 6,
+                        fontSize: 12,
+                      }}
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="band"
+                      stroke="none"
+                      fill="var(--series-band)"
+                      isAnimationActive
+                      animationDuration={450}
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="p50"
+                      stroke="var(--accent)"
+                      strokeWidth={2}
+                      fill="none"
+                      dot={{ r: 3, fill: "var(--accent)", strokeWidth: 0 }}
+                      isAnimationActive
+                      animationDuration={500}
+                    />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+            </section>
+          )}
+
+          {createdHistory.length > 0 && (
+            <section className="panel" aria-labelledby="created-history-heading">
+              <div className="panel-header">
+                <h2 id="created-history-heading">
+                  Created this session ({createdHistory.length})
+                </h2>
+              </div>
+              <div className="table-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">SKU ID</th>
+                      <th scope="col">Product name</th>
+                      <th scope="col" className="num">Expected</th>
+                      <th scope="col" className="num">Buy</th>
+                      <th scope="col">Confidence</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {createdHistory.map((item) => (
+                      <tr key={item.sku_id}>
+                        <td><strong>{item.sku_id}</strong></td>
+                        <td>{item.sku_name}</td>
+                        <td className="num">{formatUnits(item.total.p50)}</td>
+                        <td className="num">{formatUnits(extractBuyQty(item.buy))}</td>
+                        <td>{item.confidence.level}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+        </>
       )}
 
-      {exactMatch && exactSummary && (
-        <section className="panel" aria-labelledby="exact-match-heading">
-          <div className="panel-header">
-            <div>
-              <h2 id="exact-match-heading">{exactMatch.sku_name}</h2>
-              <p className="panel-caption">
-                {exactMatch.sku_id} · Launch date: {exactMatch.launch_date}
-              </p>
+      {mode === "browse" && (
+        <>
+          <section className="panel" aria-labelledby="new-product-form-heading">
+            <div className="panel-header">
+              <div>
+                <h2 id="new-product-form-heading">Filter by product attributes</h2>
+                <p className="panel-caption">
+                  {formatUnits(matches.length)}{" "}
+                  {matches.length === 1 ? "matching product" : "matching products"} remaining
+                </p>
+              </div>
+              {hasAnySelection && (
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm"
+                  onClick={() => setSel(EMPTY_SELECTION)}
+                >
+                  Reset
+                </button>
+              )}
             </div>
-            <Link
-              to={`/product/${encodeURIComponent(exactMatch.sku_id)}`}
-              className="btn-primary"
-            >
-              Open product page →
-            </Link>
-          </div>
 
-          <div className="metric-bar" aria-label="Selected SKU forecast">
-            <div className="metric-cell">
-              <span className="metric-label">Low (P10)</span>
-              <strong className="metric-value">{formatUnits(exactSummary.p10_total)}</strong>
-              <span className="metric-sub">8-week units</span>
-            </div>
-            <div className="metric-cell">
-              <span className="metric-label">Expected (P50)</span>
-              <strong className="metric-value">{formatUnits(exactSummary.p50_total)}</strong>
-              <span className="metric-sub">middle estimate</span>
-            </div>
-            <div className="metric-cell">
-              <span className="metric-label">High (P90)</span>
-              <strong className="metric-value">{formatUnits(exactSummary.p90_total)}</strong>
-              <span className="metric-sub">8-week units</span>
-            </div>
-            <div className="metric-cell">
-              <span className="metric-label">Order quantity</span>
-              <strong className="metric-value">{formatUnits(exactSummary.buy_qty)}</strong>
-              <span className="metric-sub">
-                Unsure score {formatUnits(exactSummary.unsure_score, { decimals: 1 })}
-              </span>
-            </div>
-          </div>
-        </section>
-      )}
+            <div className="selector-grid">
+              <label className="filter-field">
+                <span className="filter-label">Category</span>
+                <select
+                  value={sel.category}
+                  onChange={(e) => setSel((p) => ({ ...p, category: e.target.value }))}
+                >
+                  <option value="">Any category</option>
+                  {categoryOptions.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {formatLabel(opt)}
+                    </option>
+                  ))}
+                </select>
+              </label>
 
-      {matches.length > 1 && (
-        <section className="panel" aria-labelledby="matching-list-heading">
-          <div className="panel-header">
-            <div>
-              <h2 id="matching-list-heading">
-                Keep narrowing ({formatUnits(matches.length)} matches)
-              </h2>
-              <p className="panel-caption">
-                Choose more attributes above until one SKU remains, or open one directly.
-              </p>
+              <label className="filter-field">
+                <span className="filter-label">Sub-category</span>
+                <select
+                  value={sel.subCategory}
+                  onChange={(e) => setSel((p) => ({ ...p, subCategory: e.target.value }))}
+                >
+                  <option value="">Any sub-category</option>
+                  {subCategoryOptions.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {formatLabel(opt)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="filter-field">
+                <span className="filter-label">Colour</span>
+                <select
+                  value={sel.colour}
+                  onChange={(e) => setSel((p) => ({ ...p, colour: e.target.value }))}
+                >
+                  <option value="">Any colour</option>
+                  {colourOptions.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="filter-field">
+                <span className="filter-label">Material</span>
+                <select
+                  value={sel.material}
+                  onChange={(e) => setSel((p) => ({ ...p, material: e.target.value }))}
+                >
+                  <option value="">Any material</option>
+                  {materialOptions.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="filter-field">
+                <span className="filter-label">Price band</span>
+                <select
+                  value={sel.priceBand}
+                  onChange={(e) => setSel((p) => ({ ...p, priceBand: e.target.value }))}
+                >
+                  <option value="">Any price band</option>
+                  {priceBandOptions.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {formatLabel(opt)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="filter-field">
+                <span className="filter-label">Launch month</span>
+                <select
+                  value={sel.launchMonth}
+                  onChange={(e) => setSel((p) => ({ ...p, launchMonth: e.target.value }))}
+                >
+                  <option value="">Any launch month</option>
+                  {launchMonthOptions.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {formatLaunchMonth(opt)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="filter-field">
+                <span className="filter-label">Launch campaign</span>
+                <select
+                  value={sel.campaign}
+                  onChange={(e) => setSel((p) => ({ ...p, campaign: e.target.value }))}
+                >
+                  <option value="">Either</option>
+                  {campaignOptions.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt === "1" ? "Yes (launch campaign)" : "No (organic launch)"}
+                    </option>
+                  ))}
+                </select>
+              </label>
             </div>
-          </div>
-          <div className="table-wrap">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th scope="col">Product</th>
-                  <th scope="col">Sub-category</th>
-                  <th scope="col">Colour</th>
-                  <th scope="col">Material</th>
-                  <th scope="col">Price band</th>
-                  <th scope="col">Launch date</th>
-                </tr>
-              </thead>
-              <tbody>
-                {matches.slice(0, 10).map((row) => (
-                  <tr key={row.sku_id}>
-                    <td>
-                      <Link to={`/product/${encodeURIComponent(row.sku_id)}`}>
-                        {row.sku_name}
-                      </Link>
-                    </td>
-                    <td>{formatLabel(row.sub_category)}</td>
-                    <td>{row.colour}</td>
-                    <td>{row.material}</td>
-                    <td>{formatLabel(row.price_band)}</td>
-                    <td>{row.launch_date}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
+          </section>
+
+          {matches.length === 0 && (
+            <section className="panel empty-state" role="status">
+              <h2>No matching product</h2>
+              <p>No incoming SKU matches that combination of attributes.</p>
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => setSel(EMPTY_SELECTION)}
+              >
+                Reset
+              </button>
+            </section>
+          )}
+
+          {exactMatch && exactSummary && (
+            <section className="panel" aria-labelledby="exact-match-heading">
+              <div className="panel-header">
+                <div>
+                  <h2 id="exact-match-heading">{exactMatch.sku_name}</h2>
+                  <p className="panel-caption">
+                    {exactMatch.sku_id} · Launch date: {exactMatch.launch_date}
+                  </p>
+                </div>
+                <Link
+                  to={`/product/${encodeURIComponent(exactMatch.sku_id)}`}
+                  className="btn-primary"
+                >
+                  Open product page →
+                </Link>
+              </div>
+
+              <div className="metric-bar">
+                <div className="metric-cell">
+                  <span className="metric-label">Low (P10)</span>
+                  <strong className="metric-value">{formatUnits(exactSummary.p10_total)}</strong>
+                  <span className="metric-sub">8-week units</span>
+                </div>
+                <div className="metric-cell">
+                  <span className="metric-label">Expected (P50)</span>
+                  <strong className="metric-value">{formatUnits(exactSummary.p50_total)}</strong>
+                  <span className="metric-sub">middle estimate</span>
+                </div>
+                <div className="metric-cell">
+                  <span className="metric-label">High (P90)</span>
+                  <strong className="metric-value">{formatUnits(exactSummary.p90_total)}</strong>
+                  <span className="metric-sub">8-week units</span>
+                </div>
+                <div className="metric-cell">
+                  <span className="metric-label">Order quantity</span>
+                  <strong className="metric-value">{formatUnits(exactSummary.buy_qty)}</strong>
+                  <span className="metric-sub">
+                    Unsure score {formatUnits(exactSummary.unsure_score, { decimals: 1 })}
+                  </span>
+                </div>
+              </div>
+            </section>
+          )}
+        </>
       )}
     </section>
   );

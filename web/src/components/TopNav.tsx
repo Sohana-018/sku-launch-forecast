@@ -7,7 +7,7 @@ import { useFilters } from "../lib/filters";
 const NAV_ITEMS = [
   { to: "/overview", label: "Overview" },
   { to: "/buy", label: "Order plan" },
-  { to: "/new", label: "New launch" },
+  { to: "/new", label: "Add new product" },
   { to: "/holidays", label: "Holiday impact" },
   { to: "/accuracy", label: "Accuracy" },
 ] as const;
@@ -172,7 +172,7 @@ export default function TopNav() {
             to: "/new",
             matchPath: "/new",
             icon: "new",
-            label: "New launch",
+            label: "Add new product",
             hint: "Single-SKU estimate flow",
           },
         ],
