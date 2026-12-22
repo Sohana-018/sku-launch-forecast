@@ -12,6 +12,7 @@ import {
 import { useArtifacts } from "../lib/ArtifactsContext";
 import { formatUnits, roundUnits } from "../lib/format";
 import type { ProductRow } from "../lib/types";
+import { parseLocalIsoDate, snapToLaunchMonday, validateLaunchDate } from "../lib/validate";
 
 const API_BASE = String(import.meta.env.VITE_API_URL ?? "").replace(/\/$/, "");
 
@@ -138,10 +139,14 @@ export default function NewProduct() {
   const [priceInr, setPriceInr] = useState("999");
   const [brandTier, setBrandTier] = useState("national_brand");
   const [launchDate, setLaunchDate] = useState("2026-07-06");
+  const [snappedToMonday, setSnappedToMonday] = useState<string | null>(null);
+  const [dateError, setDateError] = useState<string | null>(null);
   const [campaignFlag, setCampaignFlag] = useState("0");
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [liveResult, setLiveResult] = useState<PredictOneResult | null>(null);
+  const [offlinePayload, setOfflinePayload] = useState<Record<string, unknown> | null>(null);
+  const [copiedJson, setCopiedJson] = useState(false);
   const [createdHistory, setCreatedHistory] = useState<PredictOneResult[]>([]);
 
   // Existing 150-SKU lookup state
@@ -287,25 +292,75 @@ export default function NewProduct() {
   const exactSummary = exactMatch ? summaryBySku.get(exactMatch.sku_id) : undefined;
   const hasAnySelection = Object.values(sel).some(Boolean);
 
+  const effectiveWindow = useMemo(() => {
+    const dates = uniqueSorted(products.map((p) => p.launch_date));
+    return {
+      first: launchWindow.first ?? dates[0] ?? "2026-07-06",
+      last: launchWindow.last ?? dates[dates.length - 1] ?? "2026-09-28",
+    };
+  }, [launchWindow, products]);
+
+  function handleLaunchDateChange(rawValue: string) {
+    setDateError(null);
+    setCopiedJson(false);
+    if (!rawValue) {
+      setLaunchDate("");
+      setSnappedToMonday(null);
+      return;
+    }
+    const { snapped, moved } = snapToLaunchMonday(
+      rawValue,
+      effectiveWindow.first,
+      effectiveWindow.last,
+    );
+    setLaunchDate(snapped);
+    setSnappedToMonday(moved ? snapped : null);
+  }
+
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setSubmitError(null);
+    setCopiedJson(false);
+
+    const validationError = validateLaunchDate(
+      launchDate,
+      effectiveWindow.first,
+      effectiveWindow.last,
+    );
+    setDateError(validationError);
+    if (validationError) {
+      return;
+    }
+
+    const parsedDate = parseLocalIsoDate(launchDate);
+    const resolvedCategory = category || createCategories[0] || "";
+    const resolvedSubCategory = subCategory || createSubCategories[0] || "";
+    const payload: Record<string, unknown> = {
+      sku_name: skuName.trim(),
+      category: resolvedCategory,
+      sub_category: resolvedSubCategory,
+      colour: colour.trim() || "Black",
+      material: material.trim() || "Cotton",
+      price_inr: Number(priceInr),
+      brand_tier: brandTier,
+      launch_date: launchDate,
+      launch_month: parsedDate ? parsedDate.getMonth() + 1 : undefined,
+      marketing_spend_flag: Number(campaignFlag),
+    };
+
+    if (apiStatus !== "online") {
+      setLiveResult(null);
+      setOfflinePayload(payload);
+      return;
+    }
+
+    setOfflinePayload(null);
     setSubmitting(true);
     try {
       const res = await fetch(`${API_BASE}/api/predict-one`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sku_name: skuName.trim(),
-          category,
-          sub_category: subCategory,
-          colour: colour.trim() || "Black",
-          material: material.trim() || "Cotton",
-          price_inr: Number(priceInr),
-          brand_tier: brandTier,
-          launch_date: launchDate,
-          marketing_spend_flag: Number(campaignFlag),
-        }),
+        body: JSON.stringify(payload),
       });
       const json = (await res.json()) as PredictOneResult & { error?: string };
       if (!res.ok) {
@@ -317,6 +372,19 @@ export default function NewProduct() {
       setSubmitError(err instanceof Error ? err.message : String(err));
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleCopyOfflineJson() {
+    if (!offlinePayload) return;
+    const text = JSON.stringify(offlinePayload, null, 2);
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(text);
+        setCopiedJson(true);
+      }
+    } catch {
+      setCopiedJson(false);
     }
   }
 
@@ -391,7 +459,7 @@ export default function NewProduct() {
             </section>
           )}
 
-          <form className="panel" onSubmit={handleSubmit}>
+          <form className="panel" onSubmit={handleSubmit} noValidate>
             <div className="panel-header">
               <div>
                 <h2>Product details</h2>
@@ -402,7 +470,7 @@ export default function NewProduct() {
               <button
                 type="submit"
                 className="btn-primary"
-                disabled={submitting || apiStatus !== "online"}
+                disabled={submitting}
               >
                 {submitting ? "Forecasting..." : "Generate forecast"}
               </button>
@@ -512,12 +580,26 @@ export default function NewProduct() {
                 <span className="filter-label">Launch date</span>
                 <input
                   type="date"
+                  aria-label="Launch date"
                   required
-                  min={launchWindow.first ?? undefined}
-                  max={launchWindow.last ?? undefined}
+                  min={effectiveWindow.first}
+                  max={effectiveWindow.last}
                   value={launchDate}
-                  onChange={(e) => setLaunchDate(e.target.value)}
+                  onChange={(e) => handleLaunchDateChange(e.target.value)}
                 />
+                <span className="panel-caption" data-testid="launch-window-caption">
+                  Launch weeks run from {effectiveWindow.first} to {effectiveWindow.last}.
+                </span>
+                {snappedToMonday && (
+                  <span className="panel-caption" data-testid="snap-caption">
+                    Using Monday {snappedToMonday} for that week.
+                  </span>
+                )}
+                {dateError && (
+                  <span className="field-error" role="alert" data-testid="date-error">
+                    {dateError}
+                  </span>
+                )}
               </label>
 
               <label className="filter-field">
@@ -535,6 +617,29 @@ export default function NewProduct() {
               </p>
             )}
           </form>
+
+          {offlinePayload && (
+            <section className="panel" aria-labelledby="offline-payload-heading" data-testid="offline-json-panel">
+              <div className="panel-header">
+                <div>
+                  <h2 id="offline-payload-heading">Product attributes JSON</h2>
+                  <p className="panel-caption">
+                    Run this through the pipeline, or paste it into app.py, to get the forecast.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm"
+                  onClick={handleCopyOfflineJson}
+                >
+                  {copiedJson ? "Copied" : "Copy JSON"}
+                </button>
+              </div>
+              <pre className="json-preview" data-testid="offline-json-pre">
+                {JSON.stringify(offlinePayload, null, 2)}
+              </pre>
+            </section>
+          )}
 
           {liveResult && (
             <section className="panel" aria-labelledby="live-result-heading">
