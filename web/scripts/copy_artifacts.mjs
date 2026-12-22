@@ -18,6 +18,7 @@ const REQUIRED_FILES = [
   path.join(artifactsDir, "products.csv"),
   path.join(artifactsDir, "summary.csv"),
   path.join(artifactsDir, "holiday_weeks.csv"),
+  path.join(artifactsDir, "uncertainty_signal_ranking.json"),
   path.join(fullCodeDir, "buy.csv"),
   path.join(fullCodeDir, "explanations.csv"),
   path.join(fullCodeDir, "least_confident_10.csv"),

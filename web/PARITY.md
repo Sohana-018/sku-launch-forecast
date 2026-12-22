@@ -22,16 +22,16 @@ Tick a row (`[x]`) **only** with both apps (`streamlit run FULL_CODE/app.py` and
 
 | Checked | SKU | Expected units (`least_confident_10.csv`) | Recommended buy (`buy.csv`) | `app.py` function to match |
 | :---: | :--- | :---: | :---: | :--- |
-| [ ] | `SKU-636N4OMX` | 317 | 391 | `_render_overview_tab` |
 | [ ] | `SKU-1WHGLZHB` | 440 | 543 | `_render_overview_tab` |
+| [ ] | `SKU-636N4OMX` | 317 | 391 | `_render_overview_tab` |
 | [ ] | `SKU-2Y8X9UPH` | 2,550 | 3,146 | `_render_overview_tab` |
 | [ ] | `SKU-3S91YGFT` | 2,216 | 2,737 | `_render_overview_tab` |
+| [ ] | `SKU-TINJY2BD` | 446 | 550 | `_render_overview_tab` |
 | [ ] | `SKU-KMKPW9BF` | 1,005 | 1,241 | `_render_overview_tab` |
 | [ ] | `SKU-3EQNDGTF` | 2,089 | 2,580 | `_render_overview_tab` |
-| [ ] | `SKU-TINJY2BD` | 446 | 550 | `_render_overview_tab` |
-| [ ] | `SKU-SJ42WI8J` | 952 | 1,175 | `_render_overview_tab` |
 | [ ] | `SKU-BS6NJFMY` | 724 | 895 | `_render_overview_tab` |
-| [ ] | `SKU-MHIBAZ81` | 1,740 | 2,148 | `_render_overview_tab` |
+| [ ] | `SKU-8YOMBJFK` | 660 | 815 | `_render_overview_tab` |
+| [ ] | `SKU-UMD4TEY0` | 737 | 910 | `_render_overview_tab` |
 
 ## Category Totals (`/overview`)
 

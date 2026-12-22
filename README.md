@@ -54,6 +54,8 @@ The run trains a separate model only on SKUs launched before `2025-07-07` (712 S
 | O4 | 2026-04-06 | 1,007 | 43 | 42.03% | 79.94% | 0.6723 |
 | **Mean** | | | | **42.19%** | **79.03%** | **0.6650** |
 
+Uncertainty weights (`config.UNCERTAINTY_WEIGHTS`) are set from the four-origin mean Spearman rho (`distance` +0.0627 → `0.22`, `disagreement` +0.1191 → `0.43`, `range_width` +0.0965 → `0.35`, `unseen` 0.0000 → `0.00`), lifting composite mean rho from `0.1179` to `0.1256` (`artifacts/uncertainty_signal_ranking.json`).
+
 Figures: `FULL_CODE/artifacts/figures/`.
 
 ---
