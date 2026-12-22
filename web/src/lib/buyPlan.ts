@@ -18,8 +18,10 @@ export interface OverrideRecord {
 }
 
 export interface BudgetOverage {
-  overageUnits: number;
+  orderCost: number;
   overageCost: number;
+  overageUnits: number;
+  message: string;
 }
 
 export function sanitizePackSize(raw: number): number {
@@ -71,21 +73,24 @@ export function describeCostTradeoff(
 }
 
 export function computeBudgetOverage(
-  orderedQty: number,
-  budgetUnits: number,
-  row: Pick<ProductSummaryRow, "p10_total" | "p50_total" | "p90_total">,
+  placedQty: number,
+  budgetCost: number,
   cu: number,
-  co: number,
 ): BudgetOverage | null {
-  const cap = sanitizeMinOrder(budgetUnits);
-  if (cap <= 0 || orderedQty <= cap) return null;
-  const overageUnits = orderedQty - cap;
-  const costAtOrder = costAtQuantity(orderedQty, row.p10_total, row.p50_total, row.p90_total, cu, co);
-  const costAtCap = costAtQuantity(cap, row.p10_total, row.p50_total, row.p90_total, cu, co);
-  const expectedDelta = costAtOrder.expected_cost - costAtCap.expected_cost;
-  const leftoverDelta = costAtOrder.leftover_cost - costAtCap.leftover_cost;
-  const overageCost = expectedDelta > 0 ? expectedDelta : Math.max(leftoverDelta, overageUnits * Math.max(0, co));
-  return { overageUnits, overageCost };
+  const cap = Number.isFinite(budgetCost) && budgetCost > 0 ? budgetCost : 0;
+  const unitPenalty = Number.isFinite(cu) && cu > 0 ? cu : 0;
+  const qty = sanitizeQty(placedQty);
+  const orderCost = unitPenalty * qty;
+  if (cap <= 0 || orderCost <= cap) return null;
+
+  const overageCost = orderCost - cap;
+  const overageUnits = unitPenalty > 0 ? Math.ceil(overageCost / unitPenalty) : 0;
+  return {
+    orderCost,
+    overageCost,
+    overageUnits,
+    message: `Over budget by ${formatCost(overageCost)}, about ${formatUnits(overageUnits)} units.`,
+  };
 }
 
 function csvCell(value: string | number | boolean): string {

@@ -49,14 +49,26 @@ test("describeCostTradeoff uses plain words without CU or CO symbols", () => {
   assert.equal(/\b(CU|CO)\b/i.test(moreMsg), false);
 });
 
-test("computeBudgetOverage returns null when budget is 0 or not exceeded, and reports overage when exceeded", () => {
-  assert.equal(computeBudgetOverage(900, 0, SAMPLE_ROW, 200, 80), null);
-  assert.equal(computeBudgetOverage(800, 900, SAMPLE_ROW, 200, 80), null);
+test("computeBudgetOverage compares cu * placedQty against cost budget", () => {
+  // Budget 0 never fires.
+  assert.equal(computeBudgetOverage(500, 0, 200), null);
 
-  const over = computeBudgetOverage(950, 800, SAMPLE_ROW, 200, 80);
-  assert.ok(over !== null);
-  assert.equal(over.overageUnits, 150);
-  assert.ok(over.overageCost > 0);
+  // Budget above orderCost (200 * 500 = 100,000) does not fire.
+  assert.equal(computeBudgetOverage(500, 120_000, 200), null);
+
+  // Budget exceeded by cost (100,000 > 87,600) even though placedQty (500) < 87,600.
+  const exact = computeBudgetOverage(500, 87_600, 200);
+  assert.ok(exact !== null);
+  assert.equal(exact.orderCost, 100_000);
+  assert.equal(exact.overageCost, 12_400);
+  assert.equal(exact.overageUnits, 62);
+  assert.equal(exact.message, "Over budget by 12,400, about 62 units.");
+
+  // Non-multiple overage rounds unit figure up (ceil(overageCost / cu)).
+  const fractional = computeBudgetOverage(500, 87_500, 200);
+  assert.ok(fractional !== null);
+  assert.equal(fractional.overageCost, 12_500);
+  assert.equal(fractional.overageUnits, Math.ceil(12_500 / 200));
 });
 
 test("buildBuyPlanCsv preserves base columns and appends override + cost columns at the end", () => {

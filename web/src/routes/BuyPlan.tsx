@@ -116,7 +116,7 @@ export default function BuyPlan({
     costAtRecommended,
   );
   const budgetOverage = selectedRow
-    ? computeBudgetOverage(orderedQty, budget, selectedRow, cu, co)
+    ? computeBudgetOverage(orderedQty, budget, cu)
     : null;
 
   function handleSaveOverride() {
@@ -299,8 +299,7 @@ export default function BuyPlan({
 
           {budgetOverage && (
             <div className="budget-warning" role="alert" data-testid="budget-warning">
-              Exceeds the order budget by {formatUnits(budgetOverage.overageUnits)} units and about{" "}
-              {formatCost(budgetOverage.overageCost)} in expected cost exposure.
+              {budgetOverage.message}
             </div>
           )}
 
