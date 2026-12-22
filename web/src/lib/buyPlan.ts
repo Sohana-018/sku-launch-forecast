@@ -76,16 +76,16 @@ export function describeCostTradeoff(
 export function computeBudgetOverage(
   placedQty: number,
   budgetCost: number,
-  cu: number,
+  unitPrice: number,
 ): BudgetOverage | null {
   const cap = Number.isFinite(budgetCost) && budgetCost > 0 ? budgetCost : 0;
-  const unitPenalty = Number.isFinite(cu) && cu > 0 ? cu : 0;
+  const price = Number.isFinite(unitPrice) && unitPrice > 0 ? unitPrice : 0;
   const qty = sanitizeQty(placedQty);
-  const orderCost = unitPenalty * qty;
+  const orderCost = price * qty;
   if (cap <= 0 || orderCost <= cap) return null;
 
   const overageCost = orderCost - cap;
-  const overageUnits = unitPenalty > 0 ? Math.ceil(overageCost / unitPenalty) : 0;
+  const overageUnits = price > 0 ? Math.ceil(overageCost / price) : 0;
   return {
     orderCost,
     overageCost,
@@ -117,6 +117,7 @@ export function buildBuyPlanCsv(
     "is_low_conf",
     "planner_buy_qty",
     "ordered_qty",
+    "recommended_ordered_qty",
     "pack_size",
     "min_order",
     "cost_at_planner_qty",
@@ -133,8 +134,16 @@ export function buildBuyPlanCsv(
     const packSize = ov ? ov.pack_size : sanitizePackSize(row.pack_size);
     const minOrder = ov ? ov.min_order : sanitizeMinOrder(row.min_order);
     const orderedQty = ov ? ov.ordered : computePlacedOrder(plannerQty, packSize, minOrder);
+    const recommendedOrderedQty = computePlacedOrder(row.buy_qty, packSize, minOrder);
     const costPlanner = costAtQuantity(orderedQty, row.p10_total, row.p50_total, row.p90_total, cu, co);
-    const costRec = costAtQuantity(row.buy_qty, row.p10_total, row.p50_total, row.p90_total, cu, co);
+    const costRec = costAtQuantity(
+      recommendedOrderedQty,
+      row.p10_total,
+      row.p50_total,
+      row.p90_total,
+      cu,
+      co,
+    );
     const decisionVal = dec ? dec.decision : ov ? "override" : "";
     const noteVal = dec ? dec.note : ov?.note ?? "";
 
@@ -147,6 +156,7 @@ export function buildBuyPlanCsv(
         row.is_low_conf ? "True" : "False",
         plannerQty,
         orderedQty,
+        recommendedOrderedQty,
         packSize,
         minOrder,
         roundCost(costPlanner.expected_cost),

@@ -100,6 +100,7 @@ export const PRODUCT_ROW_KEYS = [
   "category",
   "sub_category",
   "launch_date",
+  "unit_price",
 ] as const;
 
 export interface ProductRow {
@@ -108,6 +109,7 @@ export interface ProductRow {
   category: string;
   sub_category: string;
   launch_date: string;
+  unit_price: number;
 }
 
 export const WEEKLY_ROW_KEYS = [
