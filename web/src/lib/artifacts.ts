@@ -3,6 +3,7 @@ import type {
   BuyRow,
   DevPredictionRow,
   ExplanationRow,
+  HolidayWeekRow,
   LeastConfidentRow,
   MetricsFinal,
   ProductRow,
@@ -156,6 +157,20 @@ export async function loadSummary(): Promise<SummaryRow[]> {
   }));
 }
 
+export async function loadHolidayWeekRows(): Promise<HolidayWeekRow[]> {
+  const fileName = "holiday_weeks.csv";
+  const rows = await fetchCsvRows(fileName);
+  return rows.map((r) => ({
+    week_start: String(r.week_start ?? "").trim(),
+    diwali_week_flag: toFiniteNumber(r.diwali_week_flag, fileName, "diwali_week_flag"),
+    festive_sale_flag: toFiniteNumber(r.festive_sale_flag, fileName, "festive_sale_flag"),
+    eoss_sale_flag: toFiniteNumber(r.eoss_sale_flag, fileName, "eoss_sale_flag"),
+    has_national_holiday: toFiniteNumber(r.has_national_holiday, fileName, "has_national_holiday"),
+    wedding_season_flag: toFiniteNumber(r.wedding_season_flag, fileName, "wedding_season_flag"),
+    holidays_in_week: String(r.holidays_in_week ?? "").trim(),
+  }));
+}
+
 export async function loadMetricsFinal(): Promise<MetricsFinal> {
   return fetchJson<MetricsFinal>("metrics_final.json");
 }
@@ -180,6 +195,7 @@ export interface LoadedArtifacts {
   devPredictions: DevPredictionRow[];
   products: ProductRow[];
   summary: SummaryRow[];
+  holidayWeeks: HolidayWeekRow[];
   metricsFinal: MetricsFinal;
   calibration: Record<string, unknown>;
   devHoldout: Record<string, unknown>;
@@ -195,6 +211,7 @@ export async function loadAll(): Promise<LoadedArtifacts> {
     devPredictions,
     products,
     summary,
+    holidayWeeks,
     metricsFinal,
     calibration,
     devHoldout,
@@ -207,6 +224,7 @@ export async function loadAll(): Promise<LoadedArtifacts> {
     loadDevPredictions(),
     loadProducts(),
     loadSummary(),
+    loadHolidayWeekRows(),
     loadMetricsFinal(),
     loadCalibration(),
     loadDevHoldout(),
@@ -220,6 +238,7 @@ export async function loadAll(): Promise<LoadedArtifacts> {
     devPredictions,
     products,
     summary,
+    holidayWeeks,
     metricsFinal,
     calibration,
     devHoldout,

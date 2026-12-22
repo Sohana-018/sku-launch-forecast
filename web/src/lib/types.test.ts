@@ -8,6 +8,7 @@ import {
   BUY_ROW_KEYS,
   DEV_PREDICTION_ROW_KEYS,
   EXPLANATION_ROW_KEYS,
+  HOLIDAY_WEEK_ROW_KEYS,
   LEAST_CONFIDENT_ROW_KEYS,
   PRODUCT_ROW_KEYS,
   SUMMARY_ROW_KEYS,
@@ -70,4 +71,8 @@ test("FULL_CODE/artifacts/products.csv header matches ProductRow keys", () => {
 
 test("FULL_CODE/artifacts/summary.csv header matches SummaryRow keys", () => {
   assertHeaderMatches("FULL_CODE/artifacts/summary.csv", SUMMARY_ROW_KEYS);
+});
+
+test("FULL_CODE/artifacts/holiday_weeks.csv header matches HolidayWeekRow keys", () => {
+  assertHeaderMatches("FULL_CODE/artifacts/holiday_weeks.csv", HOLIDAY_WEEK_ROW_KEYS);
 });

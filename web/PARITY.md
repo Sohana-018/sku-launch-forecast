@@ -65,29 +65,30 @@ Tick a row (`[x]`) **only** with both apps (`streamlit run FULL_CODE/app.py` and
 
 | Checked | Week | Low (`p10`) | Expected (`p50`) | High (`p90`) | `app.py` function to match |
 | :---: | :---: | :---: | :---: | :---: | :--- |
-| [ ] | Week 1 | 76.83 | 181.11 | 392.57 | `_weekly_chart` / `_render_product_breakdown` |
-| [ ] | Week 2 | 115.93 | 254.66 | 593.06 | `_weekly_chart` / `_render_product_breakdown` |
-| [ ] | Week 3 | 109.65 | 268.28 | 585.21 | `_weekly_chart` / `_render_product_breakdown` |
-| [ ] | Week 4 | 89.54 | 206.11 | 416.17 | `_weekly_chart` / `_render_product_breakdown` |
-| [ ] | Week 5 | 73.94 | 158.98 | 358.47 | `_weekly_chart` / `_render_product_breakdown` |
-| [ ] | Week 6 | 55.72 | 130.24 | 252.55 | `_weekly_chart` / `_render_product_breakdown` |
-| [ ] | Week 7 | 54.72 | 123.81 | 247.25 | `_weekly_chart` / `_render_product_breakdown` |
-| [ ] | Week 8 | 42.78 | 96.17 | 209.95 | `_weekly_chart` / `_render_product_breakdown` |
+| [x] | Week 1 | 76.83 | 181.11 | 392.57 | `_weekly_chart` / `_render_product_breakdown` |
+| [x] | Week 2 | 115.93 | 254.66 | 593.06 | `_weekly_chart` / `_render_product_breakdown` |
+| [x] | Week 3 | 109.65 | 268.28 | 585.21 | `_weekly_chart` / `_render_product_breakdown` |
+| [x] | Week 4 | 89.54 | 206.11 | 416.17 | `_weekly_chart` / `_render_product_breakdown` |
+| [x] | Week 5 | 73.94 | 158.98 | 358.47 | `_weekly_chart` / `_render_product_breakdown` |
+| [x] | Week 6 | 55.72 | 130.24 | 252.55 | `_weekly_chart` / `_render_product_breakdown` |
+| [x] | Week 7 | 54.72 | 123.81 | 247.25 | `_weekly_chart` / `_render_product_breakdown` |
+| [x] | Week 8 | 42.78 | 96.17 | 209.95 | `_weekly_chart` / `_render_product_breakdown` |
 
 ## Product Breakdown Parts — `SKU-0LNJNANY` (`/product/SKU-0LNJNANY`)
 
 | Checked | Part | Units | `app.py` function to match |
 | :---: | :--- | :---: | :--- |
-| [ ] | `analogue_blend_units` | 740.61 | `_render_product_breakdown` |
-| [ ] | `base_units` | 1,067.64 | `_render_product_breakdown` |
-| [ ] | `driver_1` (`analogue_blend`) | -312.50 | `_render_product_breakdown` |
-| [ ] | `driver_2` (`price_inr_scaled`) | -83.80 | `_render_product_breakdown` |
-| [ ] | `driver_3` (`brand_tier_private_label`) | +35.88 | `_render_product_breakdown` |
-| [ ] | `driver_4` (`sub_category_t_shirts`) | -24.18 | `_render_product_breakdown` |
-| [ ] | `driver_5` (`marketing_spend_flag`) | +24.11 | `_render_product_breakdown` |
-| [ ] | `other_drivers_units` | -28.38 | `_render_product_breakdown` |
-| [ ] | Total (`p50_total`) | 1,419.38 | `_render_product_breakdown` |
-| [ ] | Recommended buy (`buy_qty`) | 1,751 (`1,750` rounded in sentence) | `_render_buy_plan_tab` |
+| [x] | `analogue_blend_units` | 740.61 | `_render_product_breakdown` |
+| [x] | `base_units` | 1,067.64 | `_render_product_breakdown` |
+| [x] | `driver_1` (`analogue_blend`) | -312.50 | `_render_product_breakdown` |
+| [x] | `driver_2` (`price_inr_scaled`) | -83.80 | `_render_product_breakdown` |
+| [x] | `driver_3` (`brand_tier_private_label`) | +35.88 | `_render_product_breakdown` |
+| [x] | `driver_4` (`sub_category_t_shirts`) | -24.18 | `_render_product_breakdown` |
+| [x] | `driver_5` (`marketing_spend_flag`) | +24.11 | `_render_product_breakdown` |
+| [x] | `other_drivers_units` | -28.38 | `_render_product_breakdown` |
+| [x] | Total (`p50_total`) | 1,419.38 | `_render_product_breakdown` |
+| [x] | Recommended buy (`buy_qty`) | 1,751 (`1,750` rounded in sentence) | `_render_buy_plan_tab` |
+| [x] | Unsure score (`summary.csv` `SKU-0LNJNANY`) | 28.4 | `_render_product_breakdown` (`ProductDetail`) |
 
 ## Accuracy (`/accuracy`)
 
