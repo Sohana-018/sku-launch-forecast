@@ -112,6 +112,26 @@ export interface ProductRow {
   unit_price: number;
 }
 
+export const HOLIDAY_WEEK_ROW_KEYS = [
+  "week_start",
+  "diwali_week_flag",
+  "festive_sale_flag",
+  "eoss_sale_flag",
+  "has_national_holiday",
+  "wedding_season_flag",
+  "holidays_in_week",
+] as const;
+
+export interface HolidayWeekRow {
+  week_start: string;
+  diwali_week_flag: number;
+  festive_sale_flag: number;
+  eoss_sale_flag: number;
+  has_national_holiday: number;
+  wedding_season_flag: number;
+  holidays_in_week: string;
+}
+
 export const WEEKLY_ROW_KEYS = [
   "sku_id",
   "week_number",
