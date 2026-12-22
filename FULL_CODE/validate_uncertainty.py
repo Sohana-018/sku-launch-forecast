@@ -36,6 +36,7 @@ BASELINE_WEIGHTS: dict[str, float] = {
     "range_width": 0.30,
     "unseen": 0.20,
 }
+UNSEEN_WEIGHT_FLOOR = 0.10
 DEFAULT_RANKING_JSON_PATH = CODE_ROOT / "artifacts" / "uncertainty_signal_ranking.json"
 
 
@@ -106,27 +107,42 @@ def evaluate_signal_ranking(
     return results
 
 
-def derive_weights_from_mean_rho(mean_rho: dict[str, float]) -> dict[str, float]:
-    """Clip mean Spearman rho at 0, renormalise to 1.0, and round to 2 decimals summing to 1.0."""
-    clipped = {k: max(0.0, float(mean_rho.get(k, 0.0))) for k in SIGNAL_COLS}
+def derive_weights_from_mean_rho(
+    mean_rho: dict[str, float],
+    unseen_floor: float = 0.0,
+) -> dict[str, float]:
+    """Clip mean Spearman rho at 0, apply optional unseen floor, renormalise to 1.0 at 2 decimals."""
+    floor = max(0.0, min(1.0, float(unseen_floor)))
+    floor_cents = int(round(floor * 100.0))
+    remaining_cents = 100 - floor_cents
+
+    other_cols = [k for k in SIGNAL_COLS if not (floor_cents > 0 and k == "unseen")]
+    clipped = {k: max(0.0, float(mean_rho.get(k, 0.0))) for k in other_cols}
     total = sum(clipped.values())
     if total <= 0.0:
-        return {k: (1.0 if i == 0 else 0.0) for i, k in enumerate(SIGNAL_COLS)}
+        out = {k: 0.0 for k in SIGNAL_COLS}
+        out[other_cols[0]] = round(remaining_cents / 100.0, 2)
+        if floor_cents > 0:
+            out["unseen"] = round(floor_cents / 100.0, 2)
+        return out
 
-    raw_shares = {k: clipped[k] / total for k in SIGNAL_COLS}
-    rounded_cents = {k: int(np.floor(raw_shares[k] * 100.0 + 1e-12)) for k in SIGNAL_COLS}
-    remainder_cents = 100 - sum(rounded_cents.values())
-    if remainder_cents != 0:
+    raw_cents = {k: (clipped[k] / total) * remaining_cents for k in other_cols}
+    rounded_cents = {k: int(np.floor(raw_cents[k] + 1e-12)) for k in other_cols}
+    rem = remaining_cents - sum(rounded_cents.values())
+    if rem != 0:
         order = sorted(
-            SIGNAL_COLS,
-            key=lambda k: ((raw_shares[k] * 100.0) - rounded_cents[k], raw_shares[k]),
+            other_cols,
+            key=lambda k: (raw_cents[k] - rounded_cents[k], raw_cents[k]),
             reverse=True,
         )
-        step = 1 if remainder_cents > 0 else -1
-        for k in order[: abs(remainder_cents)]:
+        step = 1 if rem > 0 else -1
+        for k in order[: abs(rem)]:
             rounded_cents[k] += step
 
-    return {k: round(rounded_cents[k] / 100.0, 2) for k in SIGNAL_COLS}
+    weights = {k: round(rounded_cents[k] / 100.0, 2) for k in other_cols}
+    if floor_cents > 0:
+        weights["unseen"] = round(floor_cents / 100.0, 2)
+    return {k: weights[k] for k in SIGNAL_COLS}
 
 
 def collect_origin_frames(data_dir: Path | None = None) -> list[dict[str, Any]]:
@@ -232,14 +248,14 @@ def _print_origin_table(origin_info: dict[str, Any], metrics: dict[str, dict[str
         f"\n=== {o_label} (cutoff={origin_info['cutoff']}, n_skus={origin_info['n_skus']}"
         f"{note}, dropped={origin_info['n_dropped']}) ==="
     )
-    print(f"{'signal':<14} {'spearman_rho':>13} {'top_decile_lift':>16} {'n_skus':>7}")
-    print("-" * 54)
+    print(f"{'signal':<14} {'spearman_rho':>13} {'top_decile_lift':>16} {'n_skus':>7} {'constant':>10}")
+    print("-" * 64)
     for row_key in (*SIGNAL_COLS, "composite"):
         row = metrics[row_key]
-        const_note = " (const)" if row["constant_signal"] else ""
+        const_flag = "yes" if row["constant_signal"] else "no"
         print(
             f"{row_key:<14} {row['rho']:>13.4f} {row['top_decile_lift']:>16.4f} "
-            f"{row['n_skus']:>7}{const_note}"
+            f"{row['n_skus']:>7} {const_flag:>10}"
         )
 
 
@@ -266,12 +282,14 @@ def main(argv: list[str] | None = None) -> int:
         sig: float(np.mean([before_by_origin[info["origin"]][sig]["rho"] for info in origins_data]))
         for sig in SIGNAL_COLS
     }
-    derived_weights = derive_weights_from_mean_rho(mean_rho_by_signal)
+    unseen_all_constant = all(before_by_origin[info["origin"]]["unseen"]["constant_signal"] for info in origins_data)
+    floor = UNSEEN_WEIGHT_FLOOR if (unseen_all_constant or mean_rho_by_signal["unseen"] <= 0.0) else 0.0
+    derived_weights = derive_weights_from_mean_rho(mean_rho_by_signal, unseen_floor=floor)
 
     print("\n=== Mean Spearman rho across 4 origins & derived weights ===")
     for sig in SIGNAL_COLS:
-        clip_note = " (clipped to 0.0: zero/negative mean rho)" if mean_rho_by_signal[sig] <= 0.0 else ""
-        print(f"  {sig:<14} mean_rho={mean_rho_by_signal[sig]:+.4f} -> weight={derived_weights[sig]:.2f}{clip_note}")
+        note = " (constant across cohorts; 0.10 floor kept)" if sig == "unseen" and floor > 0 else ""
+        print(f"  {sig:<14} mean_rho={mean_rho_by_signal[sig]:+.4f} -> weight={derived_weights[sig]:.2f}{note}")
     print(f"  weight sum = {sum(derived_weights.values()):.2f}")
 
     after_by_origin: dict[str, dict[str, dict[str, Any]]] = {}
@@ -315,6 +333,7 @@ def main(argv: list[str] | None = None) -> int:
                         "rho": after_by_origin[info["origin"]][sig]["rho"],
                         "top_decile_lift": after_by_origin[info["origin"]][sig]["top_decile_lift"],
                         "n_skus": after_by_origin[info["origin"]][sig]["n_skus"],
+                        "constant_signal": after_by_origin[info["origin"]][sig]["constant_signal"],
                     }
                     for sig in SIGNAL_COLS
                 },
@@ -322,11 +341,13 @@ def main(argv: list[str] | None = None) -> int:
                     "rho": after_by_origin[info["origin"]]["composite"]["rho"],
                     "top_decile_lift": after_by_origin[info["origin"]]["composite"]["top_decile_lift"],
                     "n_skus": after_by_origin[info["origin"]]["composite"]["n_skus"],
+                    "constant_signal": after_by_origin[info["origin"]]["composite"]["constant_signal"],
                 },
                 "composite_before": {
                     "rho": before_by_origin[info["origin"]]["composite"]["rho"],
                     "top_decile_lift": before_by_origin[info["origin"]]["composite"]["top_decile_lift"],
                     "n_skus": before_by_origin[info["origin"]]["composite"]["n_skus"],
+                    "constant_signal": before_by_origin[info["origin"]]["composite"]["constant_signal"],
                 },
             }
             for info in origins_data

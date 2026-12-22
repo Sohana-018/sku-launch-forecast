@@ -112,6 +112,7 @@ def test_unseen_colour_material_and_both():
     assert out.loc["N-BOTH", "unseen"] == 1.0
     assert bool(out.loc["N-BOTH", "unseen_colour"]) is True
     assert bool(out.loc["N-BOTH", "unseen_material"]) is True
+    assert out.loc["N-BOTH", "unsure_score"] > out.loc["N-COL", "unsure_score"] > out.loc["N-SEEN", "unsure_score"]
     for sid in ("N-SEEN", "N-COL", "N-MAT", "N-BOTH"):
         r = out.loc[sid]
         expected = 100.0 * sum(float(config.UNCERTAINTY_WEIGHTS[k]) * float(r[k]) for k in config.UNCERTAINTY_WEIGHTS)
@@ -486,3 +487,10 @@ def test_validate_uncertainty_synthetic_rho_and_lift():
     derived = vu.derive_weights_from_mean_rho({"distance": 0.2, "disagreement": 0.4, "range_width": -0.1, "unseen": 0.0})
     assert derived == {"distance": 0.33, "disagreement": 0.67, "range_width": 0.0, "unseen": 0.0}
     assert abs(sum(derived.values()) - 1.0) <= 1e-9
+
+    floored = vu.derive_weights_from_mean_rho(
+        {"distance": 0.0627, "disagreement": 0.1191, "range_width": 0.0965, "unseen": 0.0},
+        unseen_floor=0.10,
+    )
+    assert floored == {"distance": 0.20, "disagreement": 0.39, "range_width": 0.31, "unseen": 0.10}
+    assert abs(sum(floored.values()) - 1.0) <= 1e-9

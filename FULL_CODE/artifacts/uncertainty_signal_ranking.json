@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-22T12:07:24+00:00",
+  "generated_at": "2026-12-22T16:31:46+00:00",
   "note": "Measured on 4 disjoint rolling origins (O1=107, O2=97, O3=91, O4=43 SKUs). O4 has 43 SKUs.",
   "before_weights": {
     "distance": 0.25,
@@ -8,10 +8,10 @@
     "unseen": 0.2
   },
   "chosen_weights": {
-    "distance": 0.22,
-    "disagreement": 0.43,
-    "range_width": 0.35,
-    "unseen": 0.0
+    "distance": 0.2,
+    "disagreement": 0.39,
+    "range_width": 0.31,
+    "unseen": 0.1
   },
   "mean_rho_by_signal": {
     "distance": 0.062673,
@@ -29,33 +29,39 @@
         "distance": {
           "rho": 0.131731,
           "top_decile_lift": 1.242717,
-          "n_skus": 107
+          "n_skus": 107,
+          "constant_signal": false
         },
         "disagreement": {
           "rho": 0.046928,
           "top_decile_lift": 3.722035,
-          "n_skus": 107
+          "n_skus": 107,
+          "constant_signal": false
         },
         "range_width": {
           "rho": 0.073434,
           "top_decile_lift": 0.564619,
-          "n_skus": 107
+          "n_skus": 107,
+          "constant_signal": false
         },
         "unseen": {
           "rho": 0.0,
           "top_decile_lift": 0.478183,
-          "n_skus": 107
+          "n_skus": 107,
+          "constant_signal": true
         }
       },
       "composite": {
-        "rho": 0.101266,
+        "rho": 0.101638,
         "top_decile_lift": 3.201678,
-        "n_skus": 107
+        "n_skus": 107,
+        "constant_signal": false
       },
       "composite_before": {
         "rho": 0.125306,
         "top_decile_lift": 3.201678,
-        "n_skus": 107
+        "n_skus": 107,
+        "constant_signal": false
       }
     },
     "O2": {
@@ -67,33 +73,39 @@
         "distance": {
           "rho": 0.103513,
           "top_decile_lift": 1.004536,
-          "n_skus": 97
+          "n_skus": 97,
+          "constant_signal": false
         },
         "disagreement": {
           "rho": 0.085749,
           "top_decile_lift": 1.042508,
-          "n_skus": 97
+          "n_skus": 97,
+          "constant_signal": false
         },
         "range_width": {
           "rho": -0.022893,
           "top_decile_lift": 1.063001,
-          "n_skus": 97
+          "n_skus": 97,
+          "constant_signal": false
         },
         "unseen": {
           "rho": 0.0,
           "top_decile_lift": 0.691667,
-          "n_skus": 97
+          "n_skus": 97,
+          "constant_signal": true
         }
       },
       "composite": {
         "rho": 0.108747,
         "top_decile_lift": 1.246428,
-        "n_skus": 97
+        "n_skus": 97,
+        "constant_signal": false
       },
       "composite_before": {
         "rho": 0.118386,
         "top_decile_lift": 1.448863,
-        "n_skus": 97
+        "n_skus": 97,
+        "constant_signal": false
       }
     },
     "O3": {
@@ -105,33 +117,39 @@
         "distance": {
           "rho": 0.09693,
           "top_decile_lift": 2.438336,
-          "n_skus": 91
+          "n_skus": 91,
+          "constant_signal": false
         },
         "disagreement": {
           "rho": 0.147025,
           "top_decile_lift": 2.847789,
-          "n_skus": 91
+          "n_skus": 91,
+          "constant_signal": false
         },
         "range_width": {
           "rho": 0.134703,
           "top_decile_lift": 0.610296,
-          "n_skus": 91
+          "n_skus": 91,
+          "constant_signal": false
         },
         "unseen": {
           "rho": 0.0,
           "top_decile_lift": 2.616727,
-          "n_skus": 91
+          "n_skus": 91,
+          "constant_signal": true
         }
       },
       "composite": {
-        "rho": 0.150374,
+        "rho": 0.150231,
         "top_decile_lift": 3.867644,
-        "n_skus": 91
+        "n_skus": 91,
+        "constant_signal": false
       },
       "composite_before": {
         "rho": 0.135961,
         "top_decile_lift": 3.887696,
-        "n_skus": 91
+        "n_skus": 91,
+        "constant_signal": false
       }
     },
     "O4": {
@@ -143,33 +161,39 @@
         "distance": {
           "rho": -0.081483,
           "top_decile_lift": 1.530831,
-          "n_skus": 43
+          "n_skus": 43,
+          "constant_signal": false
         },
         "disagreement": {
           "rho": 0.196859,
           "top_decile_lift": 1.795198,
-          "n_skus": 43
+          "n_skus": 43,
+          "constant_signal": false
         },
         "range_width": {
           "rho": 0.200695,
           "top_decile_lift": 1.637652,
-          "n_skus": 43
+          "n_skus": 43,
+          "constant_signal": false
         },
         "unseen": {
           "rho": 0.0,
           "top_decile_lift": 1.088221,
-          "n_skus": 43
+          "n_skus": 43,
+          "constant_signal": true
         }
       },
       "composite": {
         "rho": 0.142102,
         "top_decile_lift": 1.824619,
-        "n_skus": 43
+        "n_skus": 43,
+        "constant_signal": false
       },
       "composite_before": {
         "rho": 0.091966,
         "top_decile_lift": 1.73341,
-        "n_skus": 43
+        "n_skus": 43,
+        "constant_signal": false
       }
     }
   },
@@ -179,7 +203,7 @@
       "top_decile_lift": 2.567912
     },
     "after": {
-      "rho": 0.125622,
+      "rho": 0.125679,
       "top_decile_lift": 2.535092
     }
   }

@@ -26,8 +26,8 @@ Tick a row (`[x]`) **only** with both apps (`streamlit run FULL_CODE/app.py` and
 | [ ] | `SKU-636N4OMX` | 317 | 391 | `_render_overview_tab` |
 | [ ] | `SKU-2Y8X9UPH` | 2,550 | 3,146 | `_render_overview_tab` |
 | [ ] | `SKU-3S91YGFT` | 2,216 | 2,737 | `_render_overview_tab` |
-| [ ] | `SKU-TINJY2BD` | 446 | 550 | `_render_overview_tab` |
 | [ ] | `SKU-KMKPW9BF` | 1,005 | 1,241 | `_render_overview_tab` |
+| [ ] | `SKU-TINJY2BD` | 446 | 550 | `_render_overview_tab` |
 | [ ] | `SKU-3EQNDGTF` | 2,089 | 2,580 | `_render_overview_tab` |
 | [ ] | `SKU-BS6NJFMY` | 724 | 895 | `_render_overview_tab` |
 | [ ] | `SKU-8YOMBJFK` | 660 | 815 | `_render_overview_tab` |
