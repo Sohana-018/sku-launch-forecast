@@ -143,7 +143,7 @@ def test_missing_cell_falls_back_to_overall_without_raising() -> None:
     assert (pooled["p50"] <= pooled["p90"]).all()
 
 
-def test_group_mean_curves_and_bundle_validation() -> None:
+def test_group_mean_curves_and_bundle_validation(monkeypatch: pytest.MonkeyPatch) -> None:
     attrs = pd.DataFrame(
         {
             "sku_id": ["S1", "S2", "S3"],
@@ -179,12 +179,18 @@ def test_group_mean_curves_and_bundle_validation() -> None:
     with pytest.raises(ValueError, match="positive integer"):
         predict._validate_group_curves({"__overall__": (np.ones(config.HORIZON), 0)})
 
-    # Missing group_curves fails validate_model_bundle loudly
     from tests.test_predict import _fit_synthetic_bundle_and_q
 
     bundle, q, new_df = _fit_synthetic_bundle_and_q()
     predict.validate_model_bundle(bundle)
     old_bundle = {k: v for k, v in bundle.items() if k != "group_curves"}
+
+    # Pre-pooling bundles stay valid when USE_PARTIAL_POOLING is False.
+    monkeypatch.setattr(predict, "USE_PARTIAL_POOLING", False)
+    predict.validate_model_bundle(old_bundle)
+
+    # Missing group_curves fails loudly when USE_PARTIAL_POOLING is True.
+    monkeypatch.setattr(predict, "USE_PARTIAL_POOLING", True)
     with pytest.raises(ValueError, match="group_curves"):
         predict.validate_model_bundle(old_bundle)
 

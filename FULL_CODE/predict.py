@@ -857,15 +857,16 @@ def validate_model_bundle(
     if not isinstance(model_bundle, dict):
         raise ValueError("model_bundle must be a dictionary returned by model.fit_full_model()")
 
-    required_keys = (
+    required_keys = [
         "models",
         "pool",
         "encoder",
         "conf_threshold",
         "cat_avg",
-        "group_curves",
         "feature_columns",
-    )
+    ]
+    if USE_PARTIAL_POOLING:
+        required_keys.append("group_curves")
     missing_keys = [k for k in required_keys if k not in model_bundle]
     if missing_keys:
         raise ValueError(f"model_bundle is missing required keys: {missing_keys}")
@@ -893,7 +894,8 @@ def validate_model_bundle(
                 f"model_bundle['cat_avg'][{cat_key!r}] must be a finite 1D array of length {HORIZON}"
             )
 
-    _validate_group_curves(model_bundle["group_curves"])
+    if USE_PARTIAL_POOLING or "group_curves" in model_bundle:
+        _validate_group_curves(model_bundle["group_curves"])
 
     if require_metadata or "run_id" in model_bundle or "settings" in model_bundle:
         validate_artifact_metadata(model_bundle, "model_bundle", expected_mode=mode)
@@ -1024,6 +1026,7 @@ def _predict_core(
     use_confidence_fallback: bool = False,
     expected_skus: int | None = None,
     use_pooling: bool = USE_PARTIAL_POOLING,
+    pool_k: float = POOL_K,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """The one inference path shared by the batch run (predict_with_details) and predict_one():
     (submission_df, details_df, X_new), where X_new is the model feature table (8 rows per SKU,
@@ -1077,14 +1080,21 @@ def _predict_core(
             "ensure the fitted historical encoder matches model_bundle."
         )
 
+    group_curves = None
+    if use_pooling:
+        if "group_curves" not in model_bundle:
+            raise ValueError("model_bundle is missing 'group_curves' required when use_pooling=True")
+        _validate_group_curves(model_bundle["group_curves"])
+        group_curves = model_bundle["group_curves"]
+
     bands = model_mod.predict_quantile_bands(
         model_bundle["models"],
         X_new,
         X_new["analogue_blend"],
-        group_curves=model_bundle["group_curves"] if use_pooling else None,
+        group_curves=group_curves,
         query_attrs=skus,
         row_sku_ids=keys_new["sku_id"],
-        pool_k=POOL_K,
+        pool_k=pool_k,
     )
     uncalibrated = pd.DataFrame({
         "sku_id": keys_new["sku_id"].to_numpy(),
