@@ -1,4 +1,5 @@
 import { costAtQuantity, type CostBreakdown } from "./cost.ts";
+import type { DecisionsMap } from "./decisions.ts";
 import type { ProductSummaryRow } from "./filters.ts";
 import { formatCost, formatUnits, roundCost, roundUnits } from "./format.ts";
 
@@ -106,6 +107,7 @@ export function buildBuyPlanCsv(
   overridesBySku: ReadonlyMap<string, OverrideRecord>,
   cu: number,
   co: number,
+  decisions: DecisionsMap = {},
 ): string {
   const header = [
     "sku_id",
@@ -119,17 +121,22 @@ export function buildBuyPlanCsv(
     "min_order",
     "cost_at_planner_qty",
     "cost_at_recommended",
+    "decision",
+    "note",
   ].join(",");
 
   const lines = [header];
   for (const row of rows) {
     const ov = overridesBySku.get(row.sku_id);
+    const dec = decisions[row.sku_id];
     const plannerQty = ov ? ov.your_qty : row.buy_qty;
     const packSize = ov ? ov.pack_size : sanitizePackSize(row.pack_size);
     const minOrder = ov ? ov.min_order : sanitizeMinOrder(row.min_order);
     const orderedQty = ov ? ov.ordered : computePlacedOrder(plannerQty, packSize, minOrder);
     const costPlanner = costAtQuantity(orderedQty, row.p10_total, row.p50_total, row.p90_total, cu, co);
     const costRec = costAtQuantity(row.buy_qty, row.p10_total, row.p50_total, row.p90_total, cu, co);
+    const decisionVal = dec ? dec.decision : ov ? "override" : "";
+    const noteVal = dec ? dec.note : ov?.note ?? "";
 
     lines.push(
       [
@@ -144,6 +151,8 @@ export function buildBuyPlanCsv(
         minOrder,
         roundCost(costPlanner.expected_cost),
         roundCost(costRec.expected_cost),
+        decisionVal,
+        noteVal,
       ]
         .map(csvCell)
         .join(","),

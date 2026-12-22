@@ -87,7 +87,6 @@ export default function Sidebar() {
           </select>
         </label>
 
-        {/* TODO(change-12): add "Reviewed" option once the decisions store arrives in change 12. */}
         <label className="sidebar-field">
           <span className="sidebar-label">Show</span>
           <select
@@ -97,6 +96,7 @@ export default function Sidebar() {
           >
             <option value="all">All</option>
             <option value="needs_closer_look">Needs a closer look</option>
+            <option value="reviewed">Reviewed</option>
           </select>
         </label>
       </section>

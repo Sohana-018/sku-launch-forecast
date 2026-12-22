@@ -33,7 +33,7 @@ DEFAULT_CALIBRATION_PATH = ROOT / "artifacts" / "calibration.json"
 DEFAULT_BUY_PATH = ROOT / "buy.csv"
 DEFAULT_OUTPUT_PATH = ROOT / "least_confident_10.csv"
 
-OUTPUT_COLUMNS = ["sku_id", "unsure_score", "p50_total", "is_low_conf", "reason"]
+OUTPUT_COLUMNS = ["sku_id", "unsure_score", "p50_total", "is_low_conf", "reason", "reason_1", "reason_2"]
 SIGNALS = ("distance", "disagreement", "range_width", "unseen")  # fixed order breaks ties
 HIGH_SIGNAL = 0.75  # component value treated as "high" in the disagreement report
 TOP_N = 10
@@ -61,6 +61,15 @@ def strongest_signals(row: pd.Series, n: int = 2) -> list[str]:
     contrib = [(UNCERTAINTY_WEIGHTS[s] * float(row[s]), -i, s) for i, s in enumerate(SIGNALS)]
     contrib.sort(reverse=True)
     return [s for _, _, s in contrib[:n]]
+
+
+def build_reason_parts(row: pd.Series) -> tuple[str, str]:
+    """Return the two strongest signal explanations as standalone capitalized sentences."""
+    phrases = [
+        _unseen_phrase(row) if s == "unseen" else PHRASES[s]
+        for s in strongest_signals(row)
+    ]
+    return tuple(f"{p[0].upper()}{p[1:]}." for p in phrases)  # type: ignore[return-value]
 
 
 def build_reason(row: pd.Series) -> str:
@@ -98,6 +107,9 @@ def build_least_confident(
     top["p50_total"] = top["sku_id"].map(p50_total)
     top["is_low_conf"] = top["sku_id"].map(low_conf).astype(bool)
     top["reason"] = top.apply(build_reason, axis=1)
+    reason_pairs = top.apply(build_reason_parts, axis=1)
+    top["reason_1"] = [pair[0] for pair in reason_pairs]
+    top["reason_2"] = [pair[1] for pair in reason_pairs]
 
     table = pd.DataFrame({
         "sku_id": top["sku_id"].astype(str),
@@ -105,6 +117,8 @@ def build_least_confident(
         "p50_total": top["p50_total"].astype(float).round(0).astype(int),
         "is_low_conf": top["is_low_conf"],
         "reason": top["reason"],
+        "reason_1": top["reason_1"],
+        "reason_2": top["reason_2"],
     }).reset_index(drop=True)
     if table.isna().any().any():
         raise ValueError("least-confident table contains missing values")

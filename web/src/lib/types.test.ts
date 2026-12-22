@@ -55,6 +55,9 @@ test("FULL_CODE/explanations.csv header matches ExplanationRow keys", () => {
 
 test("FULL_CODE/least_confident_10.csv header matches LeastConfidentRow keys", () => {
   assertHeaderMatches("FULL_CODE/least_confident_10.csv", LEAST_CONFIDENT_ROW_KEYS);
+  const header = readCsvHeader("FULL_CODE/least_confident_10.csv");
+  assert.ok(header.includes("reason_1"));
+  assert.ok(header.includes("reason_2"));
 });
 
 test("FULL_CODE/artifacts/R4_dev_predictions.csv header matches DevPredictionRow keys", () => {

@@ -80,6 +80,8 @@ export const LEAST_CONFIDENT_ROW_KEYS = [
   "p50_total",
   "is_low_conf",
   "reason",
+  "reason_1",
+  "reason_2",
 ] as const;
 
 export interface LeastConfidentRow {
@@ -88,6 +90,8 @@ export interface LeastConfidentRow {
   p50_total: number;
   is_low_conf: boolean;
   reason: string;
+  reason_1: string;
+  reason_2: string;
 }
 
 export const PRODUCT_ROW_KEYS = [
