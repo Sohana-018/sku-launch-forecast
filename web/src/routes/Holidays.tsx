@@ -40,8 +40,15 @@ function buildBuyerSentence(flag: HolidayFlagRow, subRows: readonly HolidaySubca
       : `${flag.label} weeks sell about ${absPct}% ${direction} normal`;
 
   if (subRows.length === 0) return `${base}.`;
-  const strongest = [...subRows].sort((a, b) => b.lift - a.lift)[0];
-  return `${base}, strongest in ${formatSubCategory(strongest.sub_category).toLowerCase()}.`;
+  const sorted = [...subRows].sort((a, b) => b.lift - a.lift);
+  const strongest = sorted[0];
+  const weakest = sorted[sorted.length - 1];
+  const strongestClause = `${base}, strongest in ${formatSubCategory(strongest.sub_category).toLowerCase()}`;
+  if (weakest.lift < 1) {
+    const dropPct = Math.round((1 - weakest.lift) * 100);
+    return `${strongestClause}, though ${formatSubCategory(weakest.sub_category).toLowerCase()} sell about ${dropPct}% less.`;
+  }
+  return `${strongestClause}.`;
 }
 
 export default function Holidays() {

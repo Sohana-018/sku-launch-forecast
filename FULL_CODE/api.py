@@ -10,6 +10,7 @@ Usage (from repo root):
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
@@ -79,12 +80,13 @@ def _build_product_payload(raw: dict) -> dict:
 
     launch_date = str(raw.get("launch_date") or "").strip()
     if not launch_date:
-        raise ValueError("launch_date is required (YYYY-MM-DD).")
+        raise ValueError("launch_date must be YYYY-MM-DD")
 
     try:
-        launch_month = int(launch_date.split("-")[1])
-    except Exception:
-        launch_month = 7
+        parsed_launch = dt.date.fromisoformat(launch_date)
+    except ValueError as exc:
+        raise ValueError("launch_date must be YYYY-MM-DD") from exc
+    launch_month = parsed_launch.month
 
     price_band = str(raw.get("price_band") or "").strip().lower()
     if price_band not in ("value", "mid", "premium"):
