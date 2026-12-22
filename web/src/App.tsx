@@ -1,5 +1,6 @@
 import { useMemo, type ReactNode } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
+import HelpPanel from "./components/HelpPanel";
 import TopNav from "./components/TopNav";
 import { useArtifacts } from "./lib/ArtifactsContext";
 import { useDecisions } from "./lib/decisions";
@@ -71,6 +72,7 @@ function AppShell() {
       <TopNav />
       <main className="app-main">
         <div key={location.pathname} className="app-container page-enter">
+          <HelpPanel />
           <Routes>
             <Route path="/" element={<Navigate to="/overview" replace />} />
             <Route
