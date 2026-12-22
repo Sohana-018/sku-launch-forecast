@@ -146,7 +146,7 @@ python run.py --mode final --require-official-check \
 
 **Input manifest & rebuild verification:**
 
-`FULL_CODE/artifacts/input_manifest.json` pins the organiser pack CSVs (`sku_attributes_history.csv`, `weekly_sales_history.csv`, `holiday_calendar.csv`, `new_skus.csv`, `dev_truth.csv`, and `store_clusters.csv`) by SHA-256 hash, byte size, row count, and columns. `run_pipeline()` checks inputs against it automatically on every run (pass `verify_inputs=False` or `--no-verify-inputs` when testing on synthetic data). Regenerate the manifest from the pack with:
+`FULL_CODE/artifacts/input_manifest.json` pins the organiser pack CSVs (`sku_attributes_history.csv`, `weekly_sales_history.csv`, `holiday_calendar.csv`, `new_skus.csv`, `dev_truth.csv`, and `store_clusters.csv`) by SHA-256 hash, byte size, row count, and columns. Only the four required pack CSVs (`sku_attributes_history.csv`, `weekly_sales_history.csv`, `holiday_calendar.csv`, `new_skus.csv`) must be present, and the other two are verified when they exist. `run_pipeline()` checks inputs against it automatically on every run (pass `verify_inputs=False` or `--no-verify-inputs` when testing on synthetic data). Regenerate the manifest from the pack with:
 
 ```bash
 cd FULL_CODE
