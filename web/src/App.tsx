@@ -9,6 +9,7 @@ import NewProduct from "./routes/NewProduct";
 import NotFound from "./routes/NotFound";
 import Overview from "./routes/Overview";
 import ProductDetail from "./routes/ProductDetail";
+import "./theme.css";
 import "./App.css";
 
 function EmptyFilterState() {

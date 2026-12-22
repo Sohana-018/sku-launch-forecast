@@ -1,6 +1,7 @@
 import { Link, useParams } from "react-router-dom";
 import { useArtifacts } from "../lib/ArtifactsContext";
 import { useFilters, type ProductSummaryRow } from "../lib/filters";
+import { formatUnits } from "../lib/format";
 
 export default function ProductDetail() {
   const { sku } = useParams();
@@ -53,17 +54,16 @@ export default function ProductDetail() {
             <div className="kpi-card">
               <span className="kpi-label">P10 &ndash; P90</span>
               <strong className="kpi-value">
-                {Math.round(row.p10_total).toLocaleString()} &ndash;{" "}
-                {Math.round(row.p90_total).toLocaleString()}
+                {formatUnits(row.p10_total)} &ndash; {formatUnits(row.p90_total)}
               </strong>
             </div>
             <div className="kpi-card">
               <span className="kpi-label">Expected (P50)</span>
-              <strong className="kpi-value">{Math.round(row.p50_total).toLocaleString()}</strong>
+              <strong className="kpi-value">{formatUnits(row.p50_total)}</strong>
             </div>
             <div className="kpi-card">
               <span className="kpi-label">Recommended buy</span>
-              <strong className="kpi-value">{row.buy_qty.toLocaleString()}</strong>
+              <strong className="kpi-value">{formatUnits(row.buy_qty)}</strong>
             </div>
           </div>
           <p>

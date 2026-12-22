@@ -1,4 +1,5 @@
 import { useArtifacts } from "../lib/ArtifactsContext";
+import { formatPercent, formatUnits } from "../lib/format";
 
 export default function Accuracy() {
   const { data } = useArtifacts();
@@ -15,24 +16,24 @@ export default function Accuracy() {
             <div className="kpi-card">
               <span className="kpi-label">Dev holdout WAPE</span>
               <strong className="kpi-value">
-                {(data.metricsFinal.dev_holdout.holdout_after.wape * 100).toFixed(2)}%
+                {formatPercent(data.metricsFinal.dev_holdout.holdout_after.wape, 2)}
               </strong>
             </div>
             <div className="kpi-card">
               <span className="kpi-label">Interval coverage</span>
               <strong className="kpi-value">
-                {(data.metricsFinal.dev_holdout.holdout_after.coverage * 100).toFixed(2)}%
+                {formatPercent(data.metricsFinal.dev_holdout.holdout_after.coverage, 2)}
               </strong>
             </div>
             <div className="kpi-card">
               <span className="kpi-label">Primary score</span>
               <strong className="kpi-value">
-                {data.metricsFinal.dev_holdout.holdout_after.primary_score.toFixed(4)}
+                {formatUnits(data.metricsFinal.dev_holdout.holdout_after.primary_score, { decimals: 4 })}
               </strong>
             </div>
             <div className="kpi-card">
               <span className="kpi-label">Holdout SKUs</span>
-              <strong className="kpi-value">{data.metricsFinal.dev_holdout.n_dev_skus}</strong>
+              <strong className="kpi-value">{formatUnits(data.metricsFinal.dev_holdout.n_dev_skus)}</strong>
             </div>
           </div>
         ) : (
