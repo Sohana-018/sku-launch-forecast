@@ -75,6 +75,8 @@ export async function loadBuyRows(): Promise<BuyRow[]> {
     p50_total: toFiniteNumber(r.p50_total, fileName, "p50_total"),
     ratio_used: toFiniteNumber(r.ratio_used, fileName, "ratio_used"),
     is_low_conf: toBoolean(r.is_low_conf, fileName, "is_low_conf"),
+    pack_size: toFiniteNumber(r.pack_size, fileName, "pack_size"),
+    min_order: toFiniteNumber(r.min_order, fileName, "min_order"),
   }));
 }
 

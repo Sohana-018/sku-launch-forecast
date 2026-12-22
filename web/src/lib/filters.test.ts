@@ -33,6 +33,8 @@ const SAMPLE_ROWS: ProductSummaryRow[] = [
     ratio_used: 1.23,
     is_low_conf: false,
     unsure_score: 22,
+    pack_size: 1,
+    min_order: 0,
   },
   {
     sku_id: "SKU-APP-2",
@@ -47,6 +49,8 @@ const SAMPLE_ROWS: ProductSummaryRow[] = [
     ratio_used: 1.24,
     is_low_conf: true,
     unsure_score: 68,
+    pack_size: 1,
+    min_order: 0,
   },
   {
     sku_id: "SKU-FOOT-1",
@@ -61,6 +65,8 @@ const SAMPLE_ROWS: ProductSummaryRow[] = [
     ratio_used: 1.23,
     is_low_conf: false,
     unsure_score: 18,
+    pack_size: 1,
+    min_order: 0,
   },
 ];
 
