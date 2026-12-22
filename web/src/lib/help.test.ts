@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { helpContextForPath, helpLines, type HelpProductRow } from "./help.ts";
+import { PLAIN_LABELS } from "./plain.ts";
 
 const SAMPLE_ROW: HelpProductRow = {
   sku_name: "Cotton Kurta Indigo",
@@ -10,8 +11,43 @@ const SAMPLE_ROW: HelpProductRow = {
   buy_qty: 1620,
   unsure_score: 78.4,
   is_low_conf: true,
-  reason: "The 5 similar products sold very differently.",
 };
+
+const FIELD_LABELS = [
+  PLAIN_LABELS["Expected (P50)"],
+  PLAIN_LABELS["Recommended buy"],
+  PLAIN_LABELS["Low confidence"],
+  PLAIN_LABELS["Uncertainty score"],
+  PLAIN_LABELS["P10 \u2013 P90"],
+  PLAIN_LABELS["Buy qty"],
+  PLAIN_LABELS.Flag,
+];
+
+function assertQuotedLabelsClean(lines: readonly string[], contextName: string) {
+  assert.equal(lines.length, 5, `${contextName} should return exactly 5 lines`);
+  for (const line of lines) {
+    const outsideQuotes = line.replaceAll(/"[^"]*"/g, "");
+    for (const label of FIELD_LABELS) {
+      assert.equal(
+        outsideQuotes.toLowerCase().includes(label.toLowerCase()),
+        false,
+        `${contextName} line contains mapped field label "${label}" outside quotes: ${line}`,
+      );
+      const matches = line.toLowerCase().split(label.toLowerCase()).length - 1;
+      assert.ok(
+        matches <= 1,
+        `${contextName} line prints mapped label "${label}" more than once: ${line}`,
+      );
+    }
+
+    const quotedTokens = Array.from(line.matchAll(/"([^"]+)"/g), (m) => m[1].toLowerCase());
+    assert.equal(
+      new Set(quotedTokens).size,
+      quotedTokens.length,
+      `${contextName} line repeats a quoted label: ${line}`,
+    );
+  }
+}
 
 test("helpContextForPath resolves overview, product, new, and suppresses technical routes", () => {
   assert.equal(helpContextForPath("/overview"), "overview");
@@ -22,55 +58,42 @@ test("helpContextForPath resolves overview, product, new, and suppresses technic
   assert.equal(helpContextForPath("/accuracy"), null);
 });
 
-test("helpLines returns 5 buyer-wording lines for every context using current verbatim labels", () => {
+test("helpLines quotes mapped field labels without repeating them and preserves product numbers", () => {
   const overview = helpLines("overview");
-  assert.equal(overview.length, 5);
-  const overviewJoined = overview.join(" ");
-  for (const label of [
-    "we expect to sell",
-    "order this many",
-    "need a closer look",
-    "how unsure we are",
-    "safety margin",
-    "order qty",
-    "low to high",
-  ]) {
-    assert.ok(overviewJoined.includes(label), `overview missing label "${label}"`);
-  }
-  assert.ok(overviewJoined.includes("Override"));
+  assertQuotedLabelsClean(overview, "overview");
+  assert.ok(overview.join(" ").includes("Override"));
 
   const productFlagged = helpLines("product", SAMPLE_ROW);
-  assert.equal(productFlagged.length, 5);
-  const productJoined = productFlagged.join(" ");
-  assert.ok(productJoined.includes("Cotton Kurta Indigo"));
-  assert.ok(productJoined.includes("1,246"));
-  assert.ok(productJoined.includes("810"));
-  assert.ok(productJoined.includes("1,890"));
-  assert.ok(productJoined.includes("1,620"));
-  assert.ok(productJoined.includes("78.4"));
-  assert.ok(productJoined.includes("The 5 similar products sold very differently."));
-  assert.ok(productJoined.includes("How the expected units add up"));
+  assertQuotedLabelsClean(productFlagged, "product(flagged)");
+  const flaggedText = productFlagged.join(" ");
+  assert.ok(flaggedText.includes("Cotton Kurta Indigo"));
+  assert.ok(flaggedText.includes("1,246"));
+  assert.ok(flaggedText.includes("810"));
+  assert.ok(flaggedText.includes("1,890"));
+  assert.ok(flaggedText.includes("1,620"));
+  assert.ok(flaggedText.includes("78.4"));
+  assert.ok(productFlagged[2].includes("which is wide."));
+  assert.ok(flaggedText.includes("How the expected units add up"));
 
   const productNormal = helpLines("product", {
     ...SAMPLE_ROW,
     is_low_conf: false,
     unsure_score: 21.3,
-    reason: undefined,
   });
-  assert.equal(productNormal.length, 5);
-  assert.ok(productNormal[2].includes("Not flagged need a closer look"));
+  assertQuotedLabelsClean(productNormal, "product(normal)");
+  assert.ok(productNormal[2].includes('This product is not marked "need a closer look"'));
   assert.ok(productNormal[2].includes("21.3"));
+  assert.ok(productNormal[2].includes("which is normal."));
+
+  const productFallback = helpLines("product");
+  assertQuotedLabelsClean(productFallback, "product(fallback)");
 
   const newLines = helpLines("new");
-  assert.equal(newLines.length, 5);
-  const newJoined = newLines.join(" ");
-  assert.ok(newJoined.includes("launch window"));
-  assert.ok(newJoined.includes("Monday"));
-  assert.ok(newJoined.includes("we expect to sell"));
-  assert.ok(newJoined.includes("low to high"));
-  assert.ok(newJoined.includes("order this many"));
+  assertQuotedLabelsClean(newLines, "new");
+  assert.ok(newLines.join(" ").includes('"launch window"'));
+  assert.ok(newLines.join(" ").includes('"Monday snap"'));
 
-  const allText = [...overview, ...productFlagged, ...productNormal, ...newLines].join(" ");
+  const allText = [...overview, ...productFlagged, ...productNormal, ...productFallback, ...newLines].join(" ");
   for (const jargon of [/\bP10\b/, /\bP50\b/, /\bP90\b/, /\bSHAP\b/, /\bconformal\b/i, /http/i]) {
     assert.equal(jargon.test(allText), false, `Forbidden term matched: ${String(jargon)}`);
   }
