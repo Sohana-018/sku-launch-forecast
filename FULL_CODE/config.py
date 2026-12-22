@@ -54,12 +54,20 @@ FINAL_WEIGHTS = {
     "marketing_spend_flag": 0.3,
 }
 
-# Uncertainty score weights (composite 0-100 score; unrelated to FINAL_WEIGHTS)
+# Uncertainty score weights (composite 0-100 score; unrelated to FINAL_WEIGHTS).
+# Measured 2026-12-22 across the 4 rolling origins (O1=107, O2=97, O3=91, O4=43 SKUs):
+#   per-origin Spearman rho with realised error:
+#     distance     : O1=0.1317, O2=0.1035, O3=0.0969, O4=-0.0815 (mean=+0.0627 -> 0.20 of 0.90)
+#     disagreement : O1=0.0469, O2=0.0857, O3=0.1470, O4=0.1969  (mean=+0.1191 -> 0.39 of 0.90)
+#     range_width  : O1=0.0734, O2=-0.0229, O3=0.1347, O4=0.2007 (mean=+0.0965 -> 0.31 of 0.90)
+#     unseen       : constant (0.0) across all four cohorts so its rho is undefined; a 0.10 floor
+#                    is kept deliberately so a never-seen colour or material still raises the score,
+#                    and the measured shares for the three signals are renormalised into 0.90.
 UNCERTAINTY_WEIGHTS = {
-    "distance": 0.25,
-    "disagreement": 0.25,
-    "range_width": 0.30,
-    "unseen": 0.20,
+    "distance": 0.20,
+    "disagreement": 0.39,
+    "range_width": 0.31,
+    "unseen": 0.10,
 }
 
 GBDT_PARAMS = {

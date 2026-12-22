@@ -113,6 +113,10 @@ def test_unseen_colour_material_and_both():
     assert bool(out.loc["N-BOTH", "unseen_colour"]) is True
     assert bool(out.loc["N-BOTH", "unseen_material"]) is True
     assert out.loc["N-BOTH", "unsure_score"] > out.loc["N-COL", "unsure_score"] > out.loc["N-SEEN", "unsure_score"]
+    for sid in ("N-SEEN", "N-COL", "N-MAT", "N-BOTH"):
+        r = out.loc[sid]
+        expected = 100.0 * sum(float(config.UNCERTAINTY_WEIGHTS[k]) * float(r[k]) for k in config.UNCERTAINTY_WEIGHTS)
+        assert np.isclose(float(r["unsure_score"]), expected, rtol=0.0, atol=1e-12)
 
 
 def test_identical_neighbours_gives_zero_disagreement():
@@ -419,3 +423,74 @@ def test_score_one_matches_batch_ranking_and_least_confident_10():
 
     lc = pd.read_csv(ROOT / "least_confident_10.csv", dtype={"sku_id": str})
     assert list(ranked.head(10)["sku_id"]) == list(lc["sku_id"])
+
+
+def test_uncertainty_weights_sum_to_one_and_non_negative():
+    weights = config.UNCERTAINTY_WEIGHTS
+    assert set(weights) == {"distance", "disagreement", "range_width", "unseen"}
+    assert all(float(v) >= 0.0 for v in weights.values())
+    assert abs(sum(float(v) for v in weights.values()) - 1.0) <= 1e-9
+
+
+def test_larger_nearest_distance_scores_strictly_higher():
+    hist, sales = _make_history_and_sales(identical_sales=True)
+    near_sku = _make_new_sku("N-NEAR", colour="Black", material="Cotton")
+    near_sku["launch_month"] = 1
+    near_sku["price_inr"] = 1000  # exact match to H-00 -> nearest_dist = 0
+    far_sku = _make_new_sku("N-FAR", colour="Black", material="Cotton")
+    far_sku["launch_month"] = 1
+    far_sku["price_inr"] = 1400  # further from H-00..H-05 -> larger nearest_dist
+
+    new_df = pd.DataFrame([near_sku, far_sku])
+    preds = _make_predictions({
+        "N-NEAR": (10.0, 20.0, 30.0),
+        "N-FAR": (10.0, 20.0, 30.0),
+    })
+
+    out, _ = uncertainty.unsure_score(new_df, hist, sales, predictions_df=preds)
+    out = out.set_index("sku_id")
+    assert out.loc["N-FAR", "nearest_dist"] > out.loc["N-NEAR", "nearest_dist"]
+    assert out.loc["N-FAR", "distance"] > out.loc["N-NEAR", "distance"]
+    assert out.loc["N-FAR", "disagreement"] == out.loc["N-NEAR", "disagreement"]
+    assert out.loc["N-FAR", "range_width"] == out.loc["N-NEAR", "range_width"]
+    assert out.loc["N-FAR", "unseen"] == out.loc["N-NEAR", "unseen"]
+    assert out.loc["N-FAR", "unsure_score"] > out.loc["N-NEAR", "unsure_score"]
+
+
+def test_validate_uncertainty_synthetic_rho_and_lift():
+    import validate_uncertainty as vu
+
+    # 10 synthetic SKUs where error increases monotonically from 0.1 to 1.0 (mean = 0.55).
+    # Top decile (decile_n = 1) for a perfectly monotone signal picks S-09 (error = 1.0) -> lift = 1.0 / 0.55.
+    df = pd.DataFrame([
+        {
+            "sku_id": f"S-{i:02d}",
+            "distance": float(i) / 9.0,
+            "disagreement": 0.5 * (float(i) / 9.0),
+            "range_width": 1.0 - float(i) / 9.0,  # negatively correlated (rho = -1.0)
+            "unseen": 0.0,  # constant -> rho = 0.0
+            "realised_error": 0.1 * (i + 1),
+        }
+        for i in range(10)
+    ])
+    weights = {"distance": 0.5, "disagreement": 0.5, "range_width": 0.0, "unseen": 0.0}
+    res = vu.evaluate_signal_ranking(df, weights)
+
+    assert np.isclose(res["distance"]["rho"], 1.0, atol=1e-6)
+    assert np.isclose(res["disagreement"]["rho"], 1.0, atol=1e-6)
+    assert np.isclose(res["range_width"]["rho"], -1.0, atol=1e-6)
+    assert np.isclose(res["unseen"]["rho"], 0.0, atol=1e-6)
+    assert res["unseen"]["constant_signal"] is True
+    assert np.isclose(res["composite"]["rho"], 1.0, atol=1e-6)
+    assert np.isclose(res["composite"]["top_decile_lift"], 1.0 / 0.55, atol=1e-6)
+
+    derived = vu.derive_weights_from_mean_rho({"distance": 0.2, "disagreement": 0.4, "range_width": -0.1, "unseen": 0.0})
+    assert derived == {"distance": 0.33, "disagreement": 0.67, "range_width": 0.0, "unseen": 0.0}
+    assert abs(sum(derived.values()) - 1.0) <= 1e-9
+
+    floored = vu.derive_weights_from_mean_rho(
+        {"distance": 0.0627, "disagreement": 0.1191, "range_width": 0.0965, "unseen": 0.0},
+        unseen_floor=0.10,
+    )
+    assert floored == {"distance": 0.20, "disagreement": 0.39, "range_width": 0.31, "unseen": 0.10}
+    assert abs(sum(floored.values()) - 1.0) <= 1e-9

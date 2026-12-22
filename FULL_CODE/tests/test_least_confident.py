@@ -67,6 +67,11 @@ def stubbed_scores(monkeypatch: pytest.MonkeyPatch):
         return _fake_scores().sample(frac=1.0, random_state=1), False
 
     monkeypatch.setattr(uncertainty, "unsure_score", _stub)
+    monkeypatch.setattr(
+        wlc,
+        "UNCERTAINTY_WEIGHTS",
+        {"distance": 0.25, "disagreement": 0.25, "range_width": 0.30, "unseen": 0.20},
+    )
     return calls
 
 
