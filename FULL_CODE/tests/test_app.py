@@ -92,10 +92,23 @@ def test_app_renders_cleanly_without_pack_data_or_rupee_signs(tmp_path: Path, mo
     assert "📊" not in joined
     assert "Stockout cost = 200" in joined
     assert "Leftover cost = 80" in joined
+    assert "Cost weights are set in the sidebar." in joined
+    assert "If a filter leaves no products, clear it here." in joined
+    assert "**Filters**" in joined
+    assert "**Product**" in joined
+    assert "**Costs**" in joined
+    assert "By category (0 categories)" in joined
     assert "need a closer look" in joined
     for text in visible:
         for forbidden in FORBIDDEN_VISIBLE:
             assert forbidden not in text, (forbidden, text)
+
+    # Filtering by Show="Needs a closer look" updates headline & table cleanly even without new_skus.csv
+    at.sidebar.radio[0].set_value("Needs a closer look").run()
+    assert not at.exception
+    assert {m.label: m.value for m in at.metric}["Products forecast"] == "33"
+    assert len(at.dataframe[1].value) == 33
+    at.sidebar.radio[0].set_value("All products").run()
 
     # The details toggle opens the technical breakdown without errors
     at.toggle[0].set_value(True).run()
@@ -172,3 +185,46 @@ def test_app_falls_back_when_model_bundle_raises_typeerror(tmp_path: Path, monke
     assert not at.error
     metric_map = {m.label: m.value for m in at.metric}
     assert metric_map["Products forecast"] == "150"
+
+
+def test_sidebar_filters_are_authoritative_with_pack(monkeypatch: pytest.MonkeyPatch):
+    from tests.pack_guard import resolve_pack_or_skip
+
+    pack_dir = resolve_pack_or_skip()
+    monkeypatch.setenv("R4_DATA", str(pack_dir))
+    app_mod._try_load_model_bundle.clear()
+    app_mod._run_live_data_or_fallback.clear()
+
+    at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60).run()
+    assert not at.exception
+    assert not at.error
+
+    # Category + Show live solely in the sidebar (none in Overview, Product details, or Buy plan)
+    assert [s.label for s in at.sidebar.selectbox] == ["Category", "Find a product (type to search)"]
+    assert [r.label for r in at.sidebar.radio] == ["Show"]
+    for tab in at.tabs[:3]:
+        assert not tab.selectbox
+        assert not tab.radio
+    assert any("If a filter leaves no products, clear it here." in str(c.value) for c in at.sidebar.caption)
+    for tab in at.tabs:
+        assert not any("If a filter leaves no products, clear it here." in str(c.value) for c in tab.caption)
+
+    # Category filter applied
+    cat_options = [o for o in at.sidebar.selectbox[0].options if o != "All"]
+    assert len(cat_options) >= 2
+    first_cat = cat_options[0]
+    at.sidebar.selectbox[0].set_value(first_cat).run()
+    assert not at.exception
+    cat_table = at.dataframe[1].value
+    assert (cat_table["category"].astype(str).str.strip().str.lower() == first_cat.lower()).all()
+    assert {m.label: m.value for m in at.metric}["Products forecast"] == str(len(cat_table))
+    assert any("By category (1 category)" in str(s.value) for s in at.subheader)
+
+    # Clear category and apply Needs a closer look
+    at.sidebar.selectbox[0].set_value("All").run()
+    at.sidebar.radio[0].set_value("Needs a closer look").run()
+    assert not at.exception
+    low_table = at.dataframe[1].value
+    n_low_cats = int(low_table["category"].nunique())
+    assert {m.label: m.value for m in at.metric}["Products forecast"] == str(len(low_table))
+    assert any(f"By category ({n_low_cats} " in str(s.value) for s in at.subheader)

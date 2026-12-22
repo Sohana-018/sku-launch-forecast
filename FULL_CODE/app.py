@@ -509,13 +509,13 @@ def _sku_result(sku: str, summary_df: pd.DataFrame, ctx: dict[str, object], laun
     }
 
 
-def _headline_metrics(filtered: pd.DataFrame, summary_df: pd.DataFrame) -> None:
+def _headline_metrics(filtered_summary: pd.DataFrame, total_products: int) -> None:
     # Drawn here rather than with ui_theme.metric_row() so the "of N in total" note has no arrow.
     metrics = [
-        {"label": "Products forecast", "value": f"{len(filtered):,}", "delta": f"of {len(summary_df):,} in total"},
-        {"label": "Expected 8-week units", "value": f"{filtered['p50_total'].sum():,.0f}"},
-        {"label": "Recommended buy", "value": f"{int(filtered['buy_qty'].sum()):,}"},
-        {"label": "Products needing a closer look", "value": f"{int(filtered['is_low_conf'].sum()):,}"},
+        {"label": "Products forecast", "value": f"{len(filtered_summary):,}", "delta": f"of {total_products:,} in total"},
+        {"label": "Expected 8-week units", "value": f"{filtered_summary['p50_total'].sum():,.0f}"},
+        {"label": "Recommended buy", "value": f"{int(filtered_summary['buy_qty'].sum()):,}"},
+        {"label": "Products needing a closer look", "value": f"{int(filtered_summary['is_low_conf'].sum()):,}"},
     ]
     for column, metric in zip(st.columns(len(metrics)), metrics):
         with column:
@@ -530,14 +530,14 @@ def _headline_metrics(filtered: pd.DataFrame, summary_df: pd.DataFrame) -> None:
 
 def _render_overview_tab(
     filtered_summary: pd.DataFrame,
-    summary_df: pd.DataFrame,
+    total_products: int,
     names: dict[str, str],
     ctx: dict[str, object],
     p50_reconciled: bool,
 ) -> None:
     """Headline numbers, the 10 least-confident products, the category chart, all products,
     and the accuracy check at the bottom."""
-    _headline_metrics(filtered_summary, summary_df)
+    _headline_metrics(filtered_summary, total_products)
 
     st.subheader("10 products that need a closer look")
     least_conf_df: pd.DataFrame | None = ctx["least_conf_df"]  # type: ignore[assignment]
@@ -553,10 +553,13 @@ def _render_overview_tab(
     else:
         st.caption("The list of least-confident products (least_confident_10.csv) was not found.")
 
-    st.subheader(f"By category ({len(filtered_summary)} products)")
+    has_cats = "category" in filtered_summary.columns and filtered_summary["category"].notna().any()
+    n_cats = int(filtered_summary["category"].dropna().nunique()) if (not filtered_summary.empty and has_cats) else 0
+    cat_word = "category" if n_cats == 1 else "categories"
+    st.subheader(f"By category ({n_cats} {cat_word})")
     if filtered_summary.empty:
         st.info("No products match the filters.")
-    elif "category" in filtered_summary.columns and filtered_summary["category"].notna().any():
+    elif has_cats:
         cat_df = (
             _plain_values(filtered_summary)
             .groupby("category", as_index=False)
@@ -915,7 +918,7 @@ def _render_accuracy(ctx: dict[str, object], p50_reconciled: bool) -> None:
     )
 
     st.markdown("#### Stock cost")
-    st.caption(f"Cost weights: Stockout cost = {CU}, Leftover cost = {CO} (no currency assumed).")
+    st.caption("Cost weights are set in the sidebar.")
     if reconciled_dev is not None and reconciled_dev["costs_reconciled"] and p50_reconciled:
         bc = float(reconciled_dev["baseline_cost"])  # type: ignore[arg-type]
         mc = float(reconciled_dev["model_cost"])  # type: ignore[arg-type]
@@ -963,33 +966,38 @@ def main() -> None:
 
     with st.sidebar:
         st.header("Controls")
-        st.caption(f"Stockout cost = {CU}, Leftover cost = {CO}")
+        st.sidebar.markdown("**Filters**")
 
-        filtered = summary_df.copy()
-        if not filtered.empty:
-            if "category" in filtered.columns and filtered["category"].notna().any():
-                cats = ["All"] + sorted(filtered["category"].dropna().unique().tolist())
+        filtered_summary = summary_df.copy()
+        if not filtered_summary.empty:
+            if "category" in filtered_summary.columns and filtered_summary["category"].notna().any():
+                cats = ["All"] + sorted(filtered_summary["category"].dropna().unique().tolist())
                 chosen_cat = st.selectbox(
                     "Category", cats, format_func=lambda c: c if c == "All" else str(c).replace("_", " ")
                 )
                 if chosen_cat != "All":
-                    filtered = filtered[filtered["category"] == chosen_cat]
+                    filtered_summary = filtered_summary[filtered_summary["category"] == chosen_cat]
 
             conf_filter = st.radio("Show", ["All products", "Confident", "Needs a closer look"], horizontal=False)
             if conf_filter == "Confident":
-                filtered = filtered[~filtered["is_low_conf"].astype(bool)]
+                filtered_summary = filtered_summary[~filtered_summary["is_low_conf"].astype(bool)]
             elif conf_filter == "Needs a closer look":
-                filtered = filtered[filtered["is_low_conf"].astype(bool)]
+                filtered_summary = filtered_summary[filtered_summary["is_low_conf"].astype(bool)]
 
-            sku_options = filtered["sku_id"].tolist() or summary_df["sku_id"].tolist()
+            st.sidebar.caption("If a filter leaves no products, clear it here.")
+            st.sidebar.markdown("**Product**")
+            sku_options = filtered_summary["sku_id"].tolist() or summary_df["sku_id"].tolist()
             selected_sku = st.selectbox(
                 "Find a product (type to search)",
                 sku_options,
                 format_func=lambda s: _product_label(s, names),
             )
         else:
+            st.sidebar.caption("If a filter leaves no products, clear it here.")
             selected_sku = ""
 
+        st.sidebar.markdown("**Costs**")
+        st.caption(f"Stockout cost = {CU}, Leftover cost = {CO}")
         st.markdown(
             f'<div class="quiet-source">Data source: {ctx["source_mode"]}</div>',
             unsafe_allow_html=True,
@@ -999,18 +1007,19 @@ def main() -> None:
         st.error("No forecast predictions found in DATA_DIR or submission/R4_predictions.csv.")
         return
 
+    active_summary = filtered_summary if not filtered_summary.empty else summary_df
     tab_overview, tab_product, tab_buy, tab_new, tab_holiday = st.tabs(
         ["Overview", "Product details", "Buy plan", "New product", "Holiday impact"]
     )
 
     with tab_overview:
-        _render_overview_tab(filtered, summary_df, names, ctx, p50_reconciled)
+        _render_overview_tab(filtered_summary, len(summary_df), names, ctx, p50_reconciled)
 
     with tab_product:
-        _render_product_details_tab(selected_sku, summary_df, names, ctx, launch_dates)
+        _render_product_details_tab(selected_sku, active_summary, names, ctx, launch_dates)
 
     with tab_buy:
-        _render_buy_plan_tab(selected_sku, summary_df, names, ctx, launch_dates)
+        _render_buy_plan_tab(selected_sku, active_summary, names, ctx, launch_dates)
 
     with tab_new:
         render_new_product_tab()
