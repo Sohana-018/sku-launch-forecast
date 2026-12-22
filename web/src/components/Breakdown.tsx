@@ -82,7 +82,7 @@ export default function Breakdown({ explanation }: { explanation: ExplanationRow
             <YAxis
               type="category"
               dataKey="label"
-              width={230}
+              width={255}
               tick={{ fontSize: 12, fill: "#111827" }}
             />
             <Tooltip

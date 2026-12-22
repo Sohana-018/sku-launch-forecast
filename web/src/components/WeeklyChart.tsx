@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Area,
   CartesianGrid,
@@ -12,31 +12,40 @@ import {
   YAxis,
 } from "recharts";
 import { formatUnits } from "../lib/format";
-import { buildWeeklyChartData, type HolidayRun } from "../lib/productDetail";
+import {
+  buildHolidayLegendLine,
+  buildWeeklyChartData,
+  shouldNumberHolidayRuns,
+  type HolidayRun,
+} from "../lib/productDetail";
 import type { HolidayWeekRow, WeeklyRow } from "../lib/types";
 
 function HolidayRunLabel({
   viewBox,
   run,
+  displayText,
 }: {
   viewBox?: { x?: number; y?: number; width?: number; height?: number };
   run: HolidayRun;
+  displayText: string;
 }) {
   const x = viewBox?.x ?? 0;
   const y = viewBox?.y ?? 0;
   const width = viewBox?.width ?? 0;
   const rightAligned = run.startWeek >= 6 && width > 0;
   const textX = rightAligned ? x + width - 4 : x + 4;
+  // Offset odd runs onto a second row cleanly inside the 15% headroom above max(p90).
+  const textY = y + (run.row === 1 ? 26 : 10);
   return (
     <text
       x={textX}
-      y={y + 13}
+      y={textY}
       fill="#f59e0b"
       fontSize={11}
       fontWeight={600}
       textAnchor={rightAligned ? "end" : "start"}
     >
-      {run.label}
+      {displayText}
     </text>
   );
 }
@@ -52,9 +61,38 @@ export default function WeeklyChart({
   weeklyRows: readonly WeeklyRow[];
   holidayWeeks: readonly HolidayWeekRow[];
 }) {
-  const { points, runs, yMax, legendLine } = useMemo(
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [plotWidthPx, setPlotWidthPx] = useState<number>(800);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const update = () => {
+      const w = el.getBoundingClientRect().width;
+      if (w > 0) {
+        // Subtract YAxis width (60) + horizontal margins (24) to approximate SVG plot area width.
+        setPlotWidthPx(Math.max(120, w - 84));
+      }
+    };
+    update();
+    const obs = new ResizeObserver(update);
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
+
+  const { points, runs, yMax } = useMemo(
     () => buildWeeklyChartData(weeklyRows, skuId, launchDate, holidayWeeks),
     [weeklyRows, skuId, launchDate, holidayWeeks],
+  );
+
+  const numbered = useMemo(
+    () => shouldNumberHolidayRuns(runs, plotWidthPx),
+    [runs, plotWidthPx],
+  );
+
+  const legendLine = useMemo(
+    () => buildHolidayLegendLine(points, runs, numbered),
+    [points, runs, numbered],
   );
 
   if (points.length === 0) {
@@ -68,7 +106,7 @@ export default function WeeklyChart({
   return (
     <section className="panel weekly-chart-panel" aria-label="Weekly forecast chart">
       <h2>8-week forecast</h2>
-      <div className="chart-container" data-testid="weekly-chart">
+      <div className="chart-container" data-testid="weekly-chart" ref={containerRef}>
         <ResponsiveContainer width="100%" height={330}>
           <ComposedChart
             data={points}
@@ -102,7 +140,14 @@ export default function WeeklyChart({
               labelFormatter={(w: unknown) => {
                 const pt = points.find((p) => p.week_number === Number(w));
                 if (!pt) return `Week ${w}`;
-                return pt.week_start ? `${pt.weekLabel} (${pt.week_start})` : pt.weekLabel;
+                const tags: string[] = [];
+                if (pt.isHoliday) tags.push(pt.holidayLabel);
+                for (const p of pt.periodLabels) {
+                  if (!tags.includes(p)) tags.push(p);
+                }
+                const datePart = pt.week_start ? ` (${pt.week_start})` : "";
+                const tagPart = tags.length > 0 ? ` · ${tags.join(", ")}` : "";
+                return `${pt.weekLabel}${datePart}${tagPart}`;
               }}
             />
 
@@ -116,7 +161,12 @@ export default function WeeklyChart({
                 fill="#f59e0b"
                 fillOpacity={0.18}
                 ifOverflow="extendDomain"
-                label={<HolidayRunLabel run={run} />}
+                label={
+                  <HolidayRunLabel
+                    run={run}
+                    displayText={numbered ? `(${run.index + 1})` : run.label}
+                  />
+                }
               />
             ))}
 
