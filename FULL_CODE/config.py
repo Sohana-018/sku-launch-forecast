@@ -81,4 +81,13 @@ BAND_ALPHA = 0.25
 
 # v2 build, 18 December 2026. Holiday calendar flags stay out of the model
 # until scripts/holiday_experiment.py beats primary 0.6747 on the 107 practice SKUs.
+HOLIDAY_COLS = (
+    "has_national_holiday",
+    "navratri_durga_puja_flag",
+    "diwali_week_flag",
+    "festive_sale_flag",
+    "eoss_sale_flag",
+    "wedding_season_flag",
+)
+IMD_SEASONS = ("monsoon", "post_monsoon", "pre_monsoon", "winter")
 USE_HOLIDAY_FEATURES = False

@@ -440,6 +440,63 @@ def _validate_target_transform(transform: str | None) -> str:
     return resolved
 
 
+def holiday_feature_columns() -> list[str]:
+    """Ordered names of the holiday flag and one-hot imd_season feature columns."""
+    return [
+        *config_mod.HOLIDAY_COLS,
+        *[f"imd_season_{season_name}" for season_name in config_mod.IMD_SEASONS],
+    ]
+
+
+def _append_holiday_features(
+    X: pd.DataFrame,
+    keys: pd.DataFrame,
+    calendar: pd.DataFrame | None,
+) -> pd.DataFrame:
+    """Left-join holiday flags + one-hot imd_season onto X using (sku_id, week_number)."""
+    if calendar is None:
+        raise ValueError("calendar DataFrame is required when use_holidays=True")
+
+    req_cols = ["sku_id", "week_number", *config_mod.HOLIDAY_COLS, "imd_season"]
+    missing_cols = [c for c in req_cols if c not in calendar.columns]
+    if missing_cols:
+        raise ValueError(f"calendar is missing required column(s): {missing_cols}")
+
+    cal_work = calendar[req_cols].copy()
+    cal_work["sku_id"] = cal_work["sku_id"].astype(str).str.strip()
+    cal_work["week_number"] = pd.to_numeric(cal_work["week_number"], errors="raise").astype(int)
+
+    key_work = keys[["sku_id", "week_number"]].copy()
+    key_work["sku_id"] = key_work["sku_id"].astype(str).str.strip()
+    key_work["week_number"] = key_work["week_number"].astype(int)
+
+    merged = key_work.merge(
+        cal_work,
+        on=["sku_id", "week_number"],
+        how="left",
+        validate="one_to_one",
+    )
+    missing_mask = merged[[*config_mod.HOLIDAY_COLS, "imd_season"]].isna().any(axis=1)
+    if missing_mask.any():
+        bad = merged.loc[missing_mask, ["sku_id", "week_number"]].head(5).to_dict(orient="records")
+        raise ValueError(
+            f"calendar is missing {int(missing_mask.sum())} requested (sku_id, week_number) row(s); "
+            f"first missing: {bad}"
+        )
+
+    extra = pd.DataFrame(index=X.index)
+    for col in config_mod.HOLIDAY_COLS:
+        vals = pd.to_numeric(merged[col], errors="raise").to_numpy(dtype=float)
+        if not np.isfinite(vals).all():
+            raise ValueError(f"calendar column {col!r} contains non-finite values")
+        extra[col] = vals
+    seasons = merged["imd_season"].astype(str).str.strip().to_numpy()
+    for season_name in config_mod.IMD_SEASONS:
+        extra[f"imd_season_{season_name}"] = (seasons == season_name).astype(float)
+
+    return pd.concat([X, extra], axis=1)
+
+
 def build_training_table(
     sku_ids: np.ndarray,
     sku_features: np.ndarray,
@@ -447,6 +504,8 @@ def build_training_table(
     sales: np.ndarray | None = None,
     sim_feature_names: list[str] | None = None,
     volume_weighted: bool | None = None,
+    calendar: pd.DataFrame | None = None,
+    use_holidays: bool | None = None,
 ) -> tuple[pd.DataFrame, pd.Series | None, pd.DataFrame]:
     """Expand per-SKU features and blends into one numeric row per (sku_id, week_number)."""
     ids = _clean_sku_ids(sku_ids)
@@ -480,6 +539,10 @@ def build_training_table(
         "sku_id": np.repeat(ids, HORIZON),
         "week_number": np.tile(np.arange(1, HORIZON + 1, dtype=int), n_skus),
     })
+
+    use_hol = bool(config_mod.USE_HOLIDAY_FEATURES) if use_holidays is None else bool(use_holidays)
+    if use_hol:
+        X = _append_holiday_features(X, keys, calendar)
 
     if sales is None:
         return X, None, keys
@@ -702,6 +765,7 @@ def fit_full_model(
     mode: str = MODE,
     target_transform: str | None = None,
     volume_weighted: bool | None = None,
+    use_holidays: bool | None = None,
 ) -> dict:
     """Fit full-history analogue pool, confidence threshold, category averages, and GBDT quantiles."""
     _validate_final_mode(mode)
@@ -733,6 +797,7 @@ def fit_full_model(
     cat_avg = compute_category_averages(pool["attrs"], pool["sales"])
     grp_curves = group_mean_curves(pool["attrs"], pool["sales"])
 
+    use_hol = bool(config_mod.USE_HOLIDAY_FEATURES) if use_holidays is None else bool(use_holidays)
     X_train, y_train, keys_train = build_training_table(
         pool["sku_ids"],
         pool["features"],
@@ -740,6 +805,8 @@ def fit_full_model(
         sales=pool["sales"],
         sim_feature_names=pool["feature_names"],
         volume_weighted=volume_weighted,
+        calendar=curves_df if use_hol else None,
+        use_holidays=use_hol,
     )
     sample_weight = keys_train["sample_weight"] if "sample_weight" in keys_train.columns else None
     models = fit_quantile_models(
@@ -756,6 +823,7 @@ def fit_full_model(
         "cat_avg": cat_avg,
         "group_curves": grp_curves,
         "feature_columns": list(X_train.columns),
+        "use_holidays": use_hol,
     }
 
 
@@ -769,6 +837,8 @@ def prepare_fold_datasets(
     mode: str = MODE,
     use_confidence_fallback: bool = False,
     volume_weighted: bool | None = None,
+    calendar: pd.DataFrame | None = None,
+    use_holidays: bool | None = None,
 ) -> dict:
     """Build leak-free training and validation fold tables using training-fold data only."""
     _validate_final_mode(mode)
@@ -819,6 +889,7 @@ def prepare_fold_datasets(
     )
 
     fold_sim_names = feature_names(fold_encoder, mode=mode)
+    use_hol = bool(config_mod.USE_HOLIDAY_FEATURES) if use_holidays is None else bool(use_holidays)
     X_tr, y_tr, keys_tr = build_training_table(
         tr_sku_ids,
         tr_features,
@@ -826,6 +897,8 @@ def prepare_fold_datasets(
         sales=tr_sales,
         sim_feature_names=fold_sim_names,
         volume_weighted=volume_weighted,
+        calendar=calendar if use_hol else None,
+        use_holidays=use_hol,
     )
     X_val, y_val, keys_val = build_training_table(
         val_sku_ids,
@@ -834,6 +907,8 @@ def prepare_fold_datasets(
         sales=val_sales,
         sim_feature_names=fold_sim_names,
         volume_weighted=False,
+        calendar=calendar if use_hol else None,
+        use_holidays=use_hol,
     )
     return {
         "encoder": fold_encoder,
@@ -869,6 +944,7 @@ def oof_predictions(
     volume_weighted: bool | None = None,
     cv_strategy: str | None = None,
     n_clusters: int | None = None,
+    use_holidays: bool | None = None,
 ) -> pd.DataFrame:
     """Generate leak-free SKU-grouped or cluster-grouped OOF quantile predictions."""
     _validate_final_mode(mode)
@@ -917,6 +993,7 @@ def oof_predictions(
         tr_sales = eligible_sales[tr_idx]
         val_sales = eligible_sales[val_idx]
 
+        use_hol = bool(config_mod.USE_HOLIDAY_FEATURES) if use_holidays is None else bool(use_holidays)
         fold_data = prepare_fold_datasets(
             tr_attrs,
             tr_sales,
@@ -927,6 +1004,8 @@ def oof_predictions(
             mode=mode,
             use_confidence_fallback=use_confidence_fallback,
             volume_weighted=volume_weighted,
+            calendar=curves_df if use_hol else None,
+            use_holidays=use_hol,
         )
         keys_tr = fold_data["keys_tr"]
         fold_weights = keys_tr["sample_weight"] if "sample_weight" in keys_tr.columns else None
