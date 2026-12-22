@@ -218,6 +218,50 @@ export interface BootstrapSection {
   calibrated_vs_uncalibrated: BootstrapComparison;
 }
 
+export const HOLIDAY_LIFT_FILE_KEYS = ["generated_at", "flags", "by_subcategory"] as const;
+
+export const HOLIDAY_FLAG_ROW_KEYS = [
+  "flag",
+  "label",
+  "lift",
+  "min_lift",
+  "max_lift",
+  "n_subcategories",
+  "n_flagged_weeks",
+] as const;
+
+export interface HolidayFlagRow {
+  flag: string;
+  label: string;
+  lift: number;
+  min_lift: number;
+  max_lift: number;
+  n_subcategories: number;
+  n_flagged_weeks: number;
+}
+
+export const HOLIDAY_SUBCATEGORY_ROW_KEYS = [
+  "sub_category",
+  "flagged_mean",
+  "unflagged_mean",
+  "lift",
+  "n_flagged_weeks",
+] as const;
+
+export interface HolidaySubcategoryRow {
+  sub_category: string;
+  flagged_mean: number;
+  unflagged_mean: number;
+  lift: number;
+  n_flagged_weeks: number;
+}
+
+export interface HolidayLiftFile {
+  generated_at: string;
+  flags: HolidayFlagRow[];
+  by_subcategory: Record<string, HolidaySubcategoryRow[]>;
+}
+
 export interface MetricsFinal {
   generated_at: string;
   generated_by: string;

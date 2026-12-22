@@ -8,6 +8,7 @@ const NAV_ITEMS = [
   { to: "/overview", label: "Overview" },
   { to: "/buy", label: "Order plan" },
   { to: "/new", label: "New launch" },
+  { to: "/holidays", label: "Holiday impact" },
   { to: "/accuracy", label: "Accuracy" },
 ] as const;
 
@@ -179,6 +180,13 @@ export default function TopNav() {
       {
         heading: "Validation",
         items: [
+          {
+            to: "/holidays",
+            matchPath: "/holidays",
+            icon: "review",
+            label: "Holiday impact",
+            hint: "Flagged-week demand lift",
+          },
           {
             to: "/accuracy",
             matchPath: "/accuracy",

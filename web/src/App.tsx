@@ -6,6 +6,7 @@ import { useDecisions } from "./lib/decisions";
 import { buildProductRows, FiltersProvider, useFilters } from "./lib/filters";
 import Accuracy from "./routes/Accuracy";
 import BuyPlan from "./routes/BuyPlan";
+import Holidays from "./routes/Holidays";
 import NewProduct from "./routes/NewProduct";
 import NotFound from "./routes/NotFound";
 import Overview from "./routes/Overview";
@@ -97,6 +98,14 @@ function AppShell() {
               }
             />
             <Route path="/new" element={<NewProduct />} />
+            <Route
+              path="/holidays"
+              element={
+                <ArtifactsReady>
+                  <Holidays />
+                </ArtifactsReady>
+              }
+            />
             <Route
               path="/accuracy"
               element={

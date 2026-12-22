@@ -3,6 +3,7 @@ import type {
   BuyRow,
   DevPredictionRow,
   ExplanationRow,
+  HolidayLiftFile,
   HolidayWeekRow,
   LeastConfidentRow,
   MetricsFinal,
@@ -171,6 +172,20 @@ export async function loadHolidayWeekRows(): Promise<HolidayWeekRow[]> {
   }));
 }
 
+export async function loadHolidayLift(): Promise<HolidayLiftFile | null> {
+  try {
+    const res = await fetch(artifactUrl("holiday_lift.json"));
+    if (!res.ok) return null;
+    const json = (await res.json()) as HolidayLiftFile;
+    if (!json || !Array.isArray(json.flags) || typeof json.by_subcategory !== "object") {
+      return null;
+    }
+    return json;
+  } catch {
+    return null;
+  }
+}
+
 export async function loadMetricsFinal(): Promise<MetricsFinal> {
   return fetchJson<MetricsFinal>("metrics_final.json");
 }
@@ -196,6 +211,7 @@ export interface LoadedArtifacts {
   products: ProductRow[];
   summary: SummaryRow[];
   holidayWeeks: HolidayWeekRow[];
+  holidayLift: HolidayLiftFile | null;
   metricsFinal: MetricsFinal;
   calibration: Record<string, unknown>;
   devHoldout: Record<string, unknown>;
@@ -212,6 +228,7 @@ export async function loadAll(): Promise<LoadedArtifacts> {
     products,
     summary,
     holidayWeeks,
+    holidayLift,
     metricsFinal,
     calibration,
     devHoldout,
@@ -225,6 +242,7 @@ export async function loadAll(): Promise<LoadedArtifacts> {
     loadProducts(),
     loadSummary(),
     loadHolidayWeekRows(),
+    loadHolidayLift(),
     loadMetricsFinal(),
     loadCalibration(),
     loadDevHoldout(),
@@ -239,6 +257,7 @@ export async function loadAll(): Promise<LoadedArtifacts> {
     products,
     summary,
     holidayWeeks,
+    holidayLift,
     metricsFinal,
     calibration,
     devHoldout,

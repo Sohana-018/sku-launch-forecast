@@ -1,0 +1,482 @@
+{
+  "generated_at": "2026-12-22T14:54:57+00:00",
+  "flags": [
+    {
+      "flag": "diwali_week_flag",
+      "label": "Diwali",
+      "lift": 1.3561,
+      "min_lift": 0.6877,
+      "max_lift": 1.8967,
+      "n_subcategories": 12,
+      "n_flagged_weeks": 3
+    },
+    {
+      "flag": "festive_sale_flag",
+      "label": "Festive sale",
+      "lift": 1.261,
+      "min_lift": 0.6849,
+      "max_lift": 1.6253,
+      "n_subcategories": 12,
+      "n_flagged_weeks": 9
+    },
+    {
+      "flag": "eoss_sale_flag",
+      "label": "End-of-season sale",
+      "lift": 1.3275,
+      "min_lift": 1.0202,
+      "max_lift": 2.2615,
+      "n_subcategories": 12,
+      "n_flagged_weeks": 24
+    },
+    {
+      "flag": "has_national_holiday",
+      "label": "National holiday",
+      "lift": 1.1272,
+      "min_lift": 0.989,
+      "max_lift": 1.4575,
+      "n_subcategories": 12,
+      "n_flagged_weeks": 9
+    },
+    {
+      "flag": "wedding_season_flag",
+      "label": "Wedding season",
+      "lift": 1.0866,
+      "min_lift": 0.3212,
+      "max_lift": 1.4661,
+      "n_subcategories": 12,
+      "n_flagged_weeks": 54
+    }
+  ],
+  "by_subcategory": {
+    "diwali_week_flag": [
+      {
+        "sub_category": "cookware",
+        "flagged_mean": 358.9878,
+        "unflagged_mean": 189.2651,
+        "lift": 1.8967,
+        "n_flagged_weeks": 3
+      },
+      {
+        "sub_category": "dinnerware",
+        "flagged_mean": 238.2083,
+        "unflagged_mean": 134.7863,
+        "lift": 1.7673,
+        "n_flagged_weeks": 3
+      },
+      {
+        "sub_category": "sarees",
+        "flagged_mean": 108.8356,
+        "unflagged_mean": 62.3649,
+        "lift": 1.7451,
+        "n_flagged_weeks": 3
+      },
+      {
+        "sub_category": "curtains",
+        "flagged_mean": 248.0641,
+        "unflagged_mean": 155.8234,
+        "lift": 1.592,
+        "n_flagged_weeks": 3
+      },
+      {
+        "sub_category": "bedsheets",
+        "flagged_mean": 410.9684,
+        "unflagged_mean": 275.4851,
+        "lift": 1.4918,
+        "n_flagged_weeks": 3
+      },
+      {
+        "sub_category": "kurtas",
+        "flagged_mean": 233.3465,
+        "unflagged_mean": 165.0437,
+        "lift": 1.4138,
+        "n_flagged_weeks": 3
+      },
+      {
+        "sub_category": "winterwear",
+        "flagged_mean": 157.8393,
+        "unflagged_mean": 117.599,
+        "lift": 1.3422,
+        "n_flagged_weeks": 3
+      },
+      {
+        "sub_category": "jeans",
+        "flagged_mean": 446.1531,
+        "unflagged_mean": 370.9632,
+        "lift": 1.2027,
+        "n_flagged_weeks": 3
+      },
+      {
+        "sub_category": "ethnic_footwear",
+        "flagged_mean": 86.1224,
+        "unflagged_mean": 76.2293,
+        "lift": 1.1298,
+        "n_flagged_weeks": 3
+      },
+      {
+        "sub_category": "sneakers",
+        "flagged_mean": 245.1461,
+        "unflagged_mean": 234.571,
+        "lift": 1.0451,
+        "n_flagged_weeks": 3
+      },
+      {
+        "sub_category": "t_shirts",
+        "flagged_mean": 354.5125,
+        "unflagged_mean": 369.639,
+        "lift": 0.9591,
+        "n_flagged_weeks": 3
+      },
+      {
+        "sub_category": "rainwear",
+        "flagged_mean": 170.92,
+        "unflagged_mean": 248.5351,
+        "lift": 0.6877,
+        "n_flagged_weeks": 3
+      }
+    ],
+    "festive_sale_flag": [
+      {
+        "sub_category": "kurtas",
+        "flagged_mean": 261.0523,
+        "unflagged_mean": 160.6211,
+        "lift": 1.6253,
+        "n_flagged_weeks": 9
+      },
+      {
+        "sub_category": "sarees",
+        "flagged_mean": 92.9548,
+        "unflagged_mean": 61.4338,
+        "lift": 1.5131,
+        "n_flagged_weeks": 9
+      },
+      {
+        "sub_category": "cookware",
+        "flagged_mean": 281.9504,
+        "unflagged_mean": 187.0796,
+        "lift": 1.5071,
+        "n_flagged_weeks": 9
+      },
+      {
+        "sub_category": "curtains",
+        "flagged_mean": 230.2078,
+        "unflagged_mean": 152.9738,
+        "lift": 1.5049,
+        "n_flagged_weeks": 9
+      },
+      {
+        "sub_category": "dinnerware",
+        "flagged_mean": 186.2476,
+        "unflagged_mean": 133.8096,
+        "lift": 1.3919,
+        "n_flagged_weeks": 9
+      },
+      {
+        "sub_category": "bedsheets",
+        "flagged_mean": 373.518,
+        "unflagged_mean": 272.3565,
+        "lift": 1.3714,
+        "n_flagged_weeks": 9
+      },
+      {
+        "sub_category": "ethnic_footwear",
+        "flagged_mean": 89.9669,
+        "unflagged_mean": 75.6521,
+        "lift": 1.1892,
+        "n_flagged_weeks": 9
+      },
+      {
+        "sub_category": "jeans",
+        "flagged_mean": 426.4864,
+        "unflagged_mean": 369.0655,
+        "lift": 1.1556,
+        "n_flagged_weeks": 9
+      },
+      {
+        "sub_category": "t_shirts",
+        "flagged_mean": 400.627,
+        "unflagged_mean": 367.5391,
+        "lift": 1.09,
+        "n_flagged_weeks": 9
+      },
+      {
+        "sub_category": "winterwear",
+        "flagged_mean": 125.8366,
+        "unflagged_mean": 117.9815,
+        "lift": 1.0666,
+        "n_flagged_weeks": 9
+      },
+      {
+        "sub_category": "sneakers",
+        "flagged_mean": 241.7333,
+        "unflagged_mean": 234.3471,
+        "lift": 1.0315,
+        "n_flagged_weeks": 9
+      },
+      {
+        "sub_category": "rainwear",
+        "flagged_mean": 173.5188,
+        "unflagged_mean": 253.3581,
+        "lift": 0.6849,
+        "n_flagged_weeks": 9
+      }
+    ],
+    "eoss_sale_flag": [
+      {
+        "sub_category": "winterwear",
+        "flagged_mean": 224.3578,
+        "unflagged_mean": 99.2067,
+        "lift": 2.2615,
+        "n_flagged_weeks": 24
+      },
+      {
+        "sub_category": "rainwear",
+        "flagged_mean": 389.9004,
+        "unflagged_mean": 221.7133,
+        "lift": 1.7586,
+        "n_flagged_weeks": 24
+      },
+      {
+        "sub_category": "jeans",
+        "flagged_mean": 498.495,
+        "unflagged_mean": 352.0072,
+        "lift": 1.4162,
+        "n_flagged_weeks": 24
+      },
+      {
+        "sub_category": "sneakers",
+        "flagged_mean": 300.3547,
+        "unflagged_mean": 223.5929,
+        "lift": 1.3433,
+        "n_flagged_weeks": 24
+      },
+      {
+        "sub_category": "ethnic_footwear",
+        "flagged_mean": 96.027,
+        "unflagged_mean": 73.1886,
+        "lift": 1.312,
+        "n_flagged_weeks": 24
+      },
+      {
+        "sub_category": "bedsheets",
+        "flagged_mean": 329.282,
+        "unflagged_mean": 269.6196,
+        "lift": 1.2213,
+        "n_flagged_weeks": 24
+      },
+      {
+        "sub_category": "curtains",
+        "flagged_mean": 180.8374,
+        "unflagged_mean": 153.8903,
+        "lift": 1.1751,
+        "n_flagged_weeks": 24
+      },
+      {
+        "sub_category": "sarees",
+        "flagged_mean": 71.8779,
+        "unflagged_mean": 61.7839,
+        "lift": 1.1634,
+        "n_flagged_weeks": 24
+      },
+      {
+        "sub_category": "t_shirts",
+        "flagged_mean": 402.1625,
+        "unflagged_mean": 363.7528,
+        "lift": 1.1056,
+        "n_flagged_weeks": 24
+      },
+      {
+        "sub_category": "dinnerware",
+        "flagged_mean": 146.5212,
+        "unflagged_mean": 135.2156,
+        "lift": 1.0836,
+        "n_flagged_weeks": 24
+      },
+      {
+        "sub_category": "cookware",
+        "flagged_mean": 204.031,
+        "unflagged_mean": 190.77,
+        "lift": 1.0695,
+        "n_flagged_weeks": 24
+      },
+      {
+        "sub_category": "kurtas",
+        "flagged_mean": 169.2003,
+        "unflagged_mean": 165.8486,
+        "lift": 1.0202,
+        "n_flagged_weeks": 24
+      }
+    ],
+    "has_national_holiday": [
+      {
+        "sub_category": "winterwear",
+        "flagged_mean": 168.531,
+        "unflagged_mean": 115.6283,
+        "lift": 1.4575,
+        "n_flagged_weeks": 9
+      },
+      {
+        "sub_category": "sarees",
+        "flagged_mean": 76.5068,
+        "unflagged_mean": 62.4465,
+        "lift": 1.2252,
+        "n_flagged_weeks": 9
+      },
+      {
+        "sub_category": "rainwear",
+        "flagged_mean": 290.0224,
+        "unflagged_mean": 243.0146,
+        "lift": 1.1934,
+        "n_flagged_weeks": 9
+      },
+      {
+        "sub_category": "ethnic_footwear",
+        "flagged_mean": 89.1456,
+        "unflagged_mean": 75.6629,
+        "lift": 1.1782,
+        "n_flagged_weeks": 9
+      },
+      {
+        "sub_category": "jeans",
+        "flagged_mean": 431.6377,
+        "unflagged_mean": 368.9835,
+        "lift": 1.1698,
+        "n_flagged_weeks": 9
+      },
+      {
+        "sub_category": "sneakers",
+        "flagged_mean": 256.4601,
+        "unflagged_mean": 233.4866,
+        "lift": 1.0984,
+        "n_flagged_weeks": 9
+      },
+      {
+        "sub_category": "bedsheets",
+        "flagged_mean": 295.4886,
+        "unflagged_mean": 277.1312,
+        "lift": 1.0662,
+        "n_flagged_weeks": 9
+      },
+      {
+        "sub_category": "curtains",
+        "flagged_mean": 166.2615,
+        "unflagged_mean": 157.2217,
+        "lift": 1.0575,
+        "n_flagged_weeks": 9
+      },
+      {
+        "sub_category": "cookware",
+        "flagged_mean": 199.1733,
+        "unflagged_mean": 192.2528,
+        "lift": 1.036,
+        "n_flagged_weeks": 9
+      },
+      {
+        "sub_category": "t_shirts",
+        "flagged_mean": 379.6437,
+        "unflagged_mean": 368.7571,
+        "lift": 1.0295,
+        "n_flagged_weeks": 9
+      },
+      {
+        "sub_category": "kurtas",
+        "flagged_mean": 170.3231,
+        "unflagged_mean": 166.093,
+        "lift": 1.0255,
+        "n_flagged_weeks": 9
+      },
+      {
+        "sub_category": "dinnerware",
+        "flagged_mean": 135.3949,
+        "unflagged_mean": 136.9065,
+        "lift": 0.989,
+        "n_flagged_weeks": 9
+      }
+    ],
+    "wedding_season_flag": [
+      {
+        "sub_category": "winterwear",
+        "flagged_mean": 144.7711,
+        "unflagged_mean": 98.7465,
+        "lift": 1.4661,
+        "n_flagged_weeks": 54
+      },
+      {
+        "sub_category": "ethnic_footwear",
+        "flagged_mean": 91.2953,
+        "unflagged_mean": 68.0505,
+        "lift": 1.3416,
+        "n_flagged_weeks": 54
+      },
+      {
+        "sub_category": "sarees",
+        "flagged_mean": 71.7353,
+        "unflagged_mean": 58.5699,
+        "lift": 1.2248,
+        "n_flagged_weeks": 54
+      },
+      {
+        "sub_category": "kurtas",
+        "flagged_mean": 178.6538,
+        "unflagged_mean": 159.4773,
+        "lift": 1.1202,
+        "n_flagged_weeks": 54
+      },
+      {
+        "sub_category": "bedsheets",
+        "flagged_mean": 297.9136,
+        "unflagged_mean": 266.8351,
+        "lift": 1.1165,
+        "n_flagged_weeks": 54
+      },
+      {
+        "sub_category": "t_shirts",
+        "flagged_mean": 392.3532,
+        "unflagged_mean": 356.6185,
+        "lift": 1.1002,
+        "n_flagged_weeks": 54
+      },
+      {
+        "sub_category": "sneakers",
+        "flagged_mean": 248.8278,
+        "unflagged_mean": 226.8454,
+        "lift": 1.0969,
+        "n_flagged_weeks": 54
+      },
+      {
+        "sub_category": "dinnerware",
+        "flagged_mean": 143.2181,
+        "unflagged_mean": 133.2231,
+        "lift": 1.075,
+        "n_flagged_weeks": 54
+      },
+      {
+        "sub_category": "jeans",
+        "flagged_mean": 388.7926,
+        "unflagged_mean": 363.1243,
+        "lift": 1.0707,
+        "n_flagged_weeks": 54
+      },
+      {
+        "sub_category": "curtains",
+        "flagged_mean": 163.5977,
+        "unflagged_mean": 154.6465,
+        "lift": 1.0579,
+        "n_flagged_weeks": 54
+      },
+      {
+        "sub_category": "cookware",
+        "flagged_mean": 198.3924,
+        "unflagged_mean": 189.2853,
+        "lift": 1.0481,
+        "n_flagged_weeks": 54
+      },
+      {
+        "sub_category": "rainwear",
+        "flagged_mean": 96.096,
+        "unflagged_mean": 299.1853,
+        "lift": 0.3212,
+        "n_flagged_weeks": 54
+      }
+    ]
+  }
+}

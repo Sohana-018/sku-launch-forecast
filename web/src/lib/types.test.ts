@@ -8,6 +8,9 @@ import {
   BUY_ROW_KEYS,
   DEV_PREDICTION_ROW_KEYS,
   EXPLANATION_ROW_KEYS,
+  HOLIDAY_FLAG_ROW_KEYS,
+  HOLIDAY_LIFT_FILE_KEYS,
+  HOLIDAY_SUBCATEGORY_ROW_KEYS,
   HOLIDAY_WEEK_ROW_KEYS,
   LEAST_CONFIDENT_ROW_KEYS,
   PRODUCT_ROW_KEYS,
@@ -75,4 +78,29 @@ test("FULL_CODE/artifacts/summary.csv header matches SummaryRow keys", () => {
 
 test("FULL_CODE/artifacts/holiday_weeks.csv header matches HolidayWeekRow keys", () => {
   assertHeaderMatches("FULL_CODE/artifacts/holiday_weeks.csv", HOLIDAY_WEEK_ROW_KEYS);
+});
+
+test("FULL_CODE/artifacts/holiday_lift.json keys match HolidayLiftFile types", () => {
+  const fullPath = path.join(repoRoot, "FULL_CODE/artifacts/holiday_lift.json");
+  const parsed = JSON.parse(fs.readFileSync(fullPath, "utf-8")) as {
+    generated_at: unknown;
+    flags: Record<string, unknown>[];
+    by_subcategory: Record<string, Record<string, unknown>[]>;
+  };
+
+  assert.deepEqual(new Set(Object.keys(parsed)), new Set(HOLIDAY_LIFT_FILE_KEYS));
+  assert.ok(Array.isArray(parsed.flags) && parsed.flags.length > 0, "flags must be non-empty");
+
+  const expectedFlagKeys = new Set(HOLIDAY_FLAG_ROW_KEYS);
+  const expectedSubKeys = new Set(HOLIDAY_SUBCATEGORY_ROW_KEYS);
+
+  for (const row of parsed.flags) {
+    assert.deepEqual(new Set(Object.keys(row)), expectedFlagKeys);
+    const flag = String(row.flag);
+    const subRows = parsed.by_subcategory[flag];
+    assert.ok(Array.isArray(subRows) && subRows.length > 0, `by_subcategory[${flag}] must be non-empty`);
+    for (const sub of subRows) {
+      assert.deepEqual(new Set(Object.keys(sub)), expectedSubKeys);
+    }
+  }
 });
