@@ -38,3 +38,21 @@ export function formatPercent(fraction: number, decimals = 2): string {
     maximumFractionDigits: decimals,
   }).format(safe);
 }
+
+export function roundCost(n: number): number {
+  return roundUnits(n);
+}
+
+export function formatCost(n: number): string {
+  return formatUnits(n);
+}
+
+export function formatSignedUnits(n: number): string {
+  const rounded = roundUnits(n);
+  if (rounded > 0) return `+${formatUnits(rounded)}`;
+  return formatUnits(rounded);
+}
+
+export function formatSignedCost(n: number): string {
+  return formatSignedUnits(n);
+}

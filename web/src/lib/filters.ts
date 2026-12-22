@@ -21,6 +21,8 @@ export interface ProductSummaryRow extends ProductRow {
   ratio_used: number;
   is_low_conf: boolean;
   unsure_score: number;
+  pack_size: number;
+  min_order: number;
 }
 
 export interface FiltersContextValue extends FilterValues {
@@ -142,6 +144,8 @@ export function buildProductRows(
       ratio_used: b?.ratio_used ?? 0,
       is_low_conf: b?.is_low_conf ?? false,
       unsure_score: s?.unsure_score ?? 0,
+      pack_size: b?.pack_size ?? 1,
+      min_order: b?.min_order ?? 0,
     };
   });
 }
