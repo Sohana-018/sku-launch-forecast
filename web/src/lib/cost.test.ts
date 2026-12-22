@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { computePlacedOrder } from "./buyPlan.ts";
 import { costAtQuantity, type CostBreakdown } from "./cost.ts";
 
 interface CostCase {
@@ -177,3 +178,16 @@ for (const tc of PYTHON_PINNED_CASES) {
     assertClose(got.expected_leftover, tc.expected.expected_leftover, "expected_leftover");
   });
 }
+
+test("costAtQuantity at placed order applies pack_size 12 and min_order 24 for both recommendation and planner", () => {
+  const placedRec = computePlacedOrder(13, 12, 24);
+  const placedPlanner = computePlacedOrder(25, 12, 24);
+  assert.equal(placedRec, 24);
+  assert.equal(placedPlanner, 36);
+
+  const costAtRawRec = costAtQuantity(13, 10, 15, 30);
+  const costAtPlacedRec = costAtQuantity(placedRec, 10, 15, 30);
+  const costAtPlacedPlanner = costAtQuantity(placedPlanner, 10, 15, 30);
+  assert.notEqual(costAtPlacedRec.expected_cost, costAtRawRec.expected_cost);
+  assert.ok(costAtPlacedPlanner.expected_cost > costAtPlacedRec.expected_cost);
+});
