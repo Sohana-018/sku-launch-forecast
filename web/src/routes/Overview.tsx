@@ -18,6 +18,7 @@ import { useArtifacts } from "../lib/ArtifactsContext";
 import { useDecisions } from "../lib/decisions";
 import { useFilters, type ProductSummaryRow } from "../lib/filters";
 import { formatPercent, formatUnits, roundUnits } from "../lib/format";
+import { leftoverRisk } from "../lib/leftover";
 import { buildReviewQueueRows } from "../lib/reviewQueue";
 
 function formatCategoryLabel(raw: string): string {
@@ -43,7 +44,7 @@ export default function Overview({
   filteredRows: readonly ProductSummaryRow[];
 }) {
   const navigate = useNavigate();
-  const { totalCount, category: activeCategory, setCategory } = useFilters();
+  const { totalCount, category: activeCategory, setCategory, co } = useFilters();
   const { data } = useArtifacts();
   const [decisions] = useDecisions();
 
@@ -135,6 +136,15 @@ export default function Overview({
   );
 
   const pendingReview = Math.max(0, reviewRows.length - reviewedQueueCount);
+  const highLeftoverCount = useMemo(() => {
+    let count = 0;
+    for (const row of filteredRows) {
+      if (leftoverRisk(row, co).level === "high") {
+        count += 1;
+      }
+    }
+    return count;
+  }, [filteredRows, co]);
   const chartHeight = Math.max(220, categoryComparison.length * 48 + 44);
 
   function scrollToId(id: string) {
@@ -180,6 +190,11 @@ export default function Overview({
           <span className="metric-sub">widest forecast ranges</span>
         </div>
       </div>
+
+      <p className="panel-caption" data-testid="overview-leftover-line">
+        {formatUnits(highLeftoverCount)} of {formatUnits(filteredRows.length)} orders would leave
+        more than a fifth of their units unsold if demand lands at the low end.
+      </p>
 
       <FilterBar />
 

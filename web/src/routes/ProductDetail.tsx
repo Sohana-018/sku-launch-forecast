@@ -4,13 +4,14 @@ import WeeklyChart from "../components/WeeklyChart";
 import { useArtifacts } from "../lib/ArtifactsContext";
 import { useFilters, type ProductSummaryRow } from "../lib/filters";
 import { formatUnits } from "../lib/format";
+import { leftoverRisk } from "../lib/leftover";
 import type { ExplanationRow } from "../lib/types";
 
 export default function ProductDetail() {
   const { sku } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
   const { data } = useArtifacts();
-  const { allRows, filteredRows } = useFilters();
+  const { allRows, filteredRows, co } = useFilters();
 
   let row: ProductSummaryRow | undefined;
   for (const candidate of allRows) {
@@ -39,6 +40,7 @@ export default function ProductDetail() {
   }
 
   const breakdownOpen = searchParams.get("breakdown") === "1";
+  const risk = row ? leftoverRisk(row, co) : null;
 
   function toggleBreakdown() {
     const next = new URLSearchParams(searchParams);
@@ -89,6 +91,25 @@ export default function ProductDetail() {
                 </strong>
               </div>
             </div>
+            {risk && (risk.level !== "none" || risk.shortfallUnits > 0) && (
+              <p className="cost-caption" data-testid="leftover-risk-sentence">
+                {risk.level !== "none" && (
+                  <>
+                    If demand lands at the low end you would sell about{" "}
+                    {formatUnits(row.p10_total)} of the {formatUnits(row.buy_qty)} you order,
+                    leaving about {formatUnits(risk.leftoverUnits)} units, roughly Rs{" "}
+                    {formatUnits(risk.leftoverCost)} to mark down.
+                  </>
+                )}
+                {risk.level !== "none" && risk.shortfallUnits > 0 ? " " : ""}
+                {risk.shortfallUnits > 0 && (
+                  <>
+                    At the high end you would run short by about{" "}
+                    {formatUnits(risk.shortfallUnits)} units.
+                  </>
+                )}
+              </p>
+            )}
             <p>
               <Link to="/overview">Back to Overview</Link>
             </p>
