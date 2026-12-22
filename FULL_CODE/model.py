@@ -19,6 +19,7 @@ from config import (
     QUANTILES,
     USE_PARTIAL_POOLING,
 )
+import data as data_mod
 import similarity
 
 MODEL_EXTRA_COLS = ["week_number", "analogue_blend"]
@@ -866,24 +867,51 @@ def oof_predictions(
     use_pooling: bool = USE_PARTIAL_POOLING,
     target_transform: str | None = None,
     volume_weighted: bool | None = None,
+    cv_strategy: str | None = None,
+    n_clusters: int | None = None,
 ) -> pd.DataFrame:
-    """Generate leak-free SKU-grouped out-of-fold quantile predictions across CV_FOLDS."""
+    """Generate leak-free SKU-grouped or cluster-grouped OOF quantile predictions."""
     _validate_final_mode(mode)
+    strategy = str(config_mod.CV_STRATEGY if cv_strategy is None else cv_strategy).strip()
+    if strategy not in ("sku", "cluster"):
+        raise ValueError(f"cv_strategy must be 'sku' or 'cluster', got {strategy!r}")
+
     _, eligible_attrs, eligible_sku_ids, aligned_sales_df, _ = _align_eligible_skus(
         attrs_df, curves_df
     )
     eligible_sales = aligned_sales_df.to_numpy(dtype=float)
 
     n_skus = len(eligible_sku_ids)
-    assert n_skus >= n_splits, (
-        f"Need at least {n_splits} eligible SKUs for {n_splits}-fold GroupKFold, got {n_skus}"
-    )
-
-    gkf = GroupKFold(n_splits=n_splits)
     sku_indices = np.arange(n_skus)
+
+    if strategy == "cluster":
+        clusters_k = int(n_splits if n_clusters is None else n_clusters)
+        cluster_series = data_mod.cluster_assignments(eligible_attrs, n_clusters=clusters_k)
+        cluster_groups = np.array(
+            [int(cluster_series[str(sid).strip()]) for sid in eligible_sku_ids], dtype=int
+        )
+        unique_clusters = np.unique(cluster_groups)
+        if len(unique_clusters) < 2:
+            raise ValueError(
+                "Cluster CV requires at least 2 clusters; single-cluster input cannot form folds."
+            )
+        effective_splits = min(int(n_splits), len(unique_clusters))
+        gkf = GroupKFold(n_splits=effective_splits)
+        split_groups = cluster_groups
+    else:
+        assert n_skus >= n_splits, (
+            f"Need at least {n_splits} eligible SKUs for {n_splits}-fold GroupKFold, got {n_skus}"
+        )
+        gkf = GroupKFold(n_splits=n_splits)
+        split_groups = eligible_sku_ids
+
     fold_frames: list[pd.DataFrame] = []
 
-    for fold, (tr_idx, val_idx) in enumerate(gkf.split(sku_indices, groups=eligible_sku_ids)):
+    for fold, (tr_idx, val_idx) in enumerate(gkf.split(sku_indices, groups=split_groups)):
+        if strategy == "cluster":
+            assert set(split_groups[tr_idx]).isdisjoint(set(split_groups[val_idx])), (
+                "Cluster straddles fold boundary"
+            )
         tr_attrs = eligible_attrs.iloc[tr_idx].reset_index(drop=True)
         val_attrs = eligible_attrs.iloc[val_idx].reset_index(drop=True)
         tr_sales = eligible_sales[tr_idx]

@@ -16,10 +16,12 @@ import pandas as pd
 
 import calibrate
 import compare_models
+import config as config_mod
 from config import (
     ALPHA,
     CONF_PERCENTILE,
     CV_FOLDS,
+    CV_STRATEGY,
     CO,
     CU,
     HORIZON,
@@ -211,6 +213,7 @@ def run_dev_holdout(
     details_out: list[pd.DataFrame] | None = None,
     target_transform: str | None = None,
     volume_weighted: bool | None = None,
+    cv_strategy: str | None = None,
 ) -> dict:
     """Honest before/after comparison on a future launch cohort the model never saw.
 
@@ -276,6 +279,7 @@ def run_dev_holdout(
         use_confidence_fallback=use_confidence_fallback,
         target_transform=target_transform,
         volume_weighted=volume_weighted,
+        cv_strategy=cv_strategy,
     )
     bundle = model_mod.fit_full_model(
         train_attrs,
@@ -705,6 +709,7 @@ def run_pipeline(
     dev_preds_path: str | Path | None = None,
     verify_inputs: bool = True,
     manifest_path: str | Path = DEFAULT_MANIFEST_PATH,
+    cv_strategy: str | None = None,
 ) -> dict:
     """Execute end-to-end training, OOF conformal calibration, artifact persistence, and submission prediction.
 
@@ -715,12 +720,14 @@ def run_pipeline(
     artifacts of one run stay together.
     """
     _validate_final_mode(mode)
+    selected_cv_strategy = str(config_mod.CV_STRATEGY if cv_strategy is None else cv_strategy)
     run_settings = predict_mod.build_artifact_settings(
         mode=mode,
         k=k,
         percentile=percentile,
         use_confidence_fallback=use_confidence_fallback,
         target_coverage=target_coverage,
+        cv_strategy=selected_cv_strategy,
     )
     run_id = generate_run_id()
     paths = resolve_data_paths(data_dir)
@@ -759,6 +766,7 @@ def run_pipeline(
         percentile=percentile,
         mode=mode,
         use_confidence_fallback=use_confidence_fallback,
+        cv_strategy=selected_cv_strategy,
     )
 
     # 5. Fit normalized CQR calibration on training OOF rows and persist calibration report.
@@ -801,9 +809,15 @@ def run_pipeline(
 
     # 6b. Reload all three saved artifacts and confirm they share one run_id and settings.
     predict_mod.validate_artifact_set(
-        predict_mod.load_model_bundle(saved_model_path, mode=mode),
-        predict_mod.load_calibration_artifact(saved_cal_path, mode=mode),
-        predict_mod.load_buy_ratios(saved_buy_ratios_path, mode=mode),
+        predict_mod.load_model_bundle(
+            saved_model_path, mode=mode, expected_cv_strategy=selected_cv_strategy
+        ),
+        predict_mod.load_calibration_artifact(
+            saved_cal_path, mode=mode, expected_cv_strategy=selected_cv_strategy
+        ),
+        predict_mod.load_buy_ratios(
+            saved_buy_ratios_path, mode=mode, expected_cv_strategy=selected_cv_strategy
+        ),
         mode=mode,
     )
 
@@ -919,6 +933,7 @@ def predict_from_saved_artifacts(
     require_official_check: bool = False,
     verify_inputs: bool = True,
     manifest_path: str | Path = DEFAULT_MANIFEST_PATH,
+    cv_strategy: str | None = None,
 ) -> dict:
     """Load-only path: write the submission from saved artifacts with no training.
 
@@ -933,10 +948,17 @@ def predict_from_saved_artifacts(
         print("Inputs verified against artifacts/input_manifest.json")
     if buy_ratios_path is None:
         buy_ratios_path = Path(model_path).parent / predict_mod.DEFAULT_BUY_RATIOS_PATH.name
+    selected_cv_strategy = str(config_mod.CV_STRATEGY if cv_strategy is None else cv_strategy)
     run_id, settings = predict_mod.validate_artifact_set(
-        predict_mod.load_model_bundle(model_path, mode=mode),
-        predict_mod.load_calibration_artifact(calibration_path, mode=mode),
-        predict_mod.load_buy_ratios(buy_ratios_path, mode=mode),
+        predict_mod.load_model_bundle(
+            model_path, mode=mode, expected_cv_strategy=selected_cv_strategy
+        ),
+        predict_mod.load_calibration_artifact(
+            calibration_path, mode=mode, expected_cv_strategy=selected_cv_strategy
+        ),
+        predict_mod.load_buy_ratios(
+            buy_ratios_path, mode=mode, expected_cv_strategy=selected_cv_strategy
+        ),
         mode=mode,
     )
     preds_df, saved_submission_path = predict_mod.predict_from_artifacts(
