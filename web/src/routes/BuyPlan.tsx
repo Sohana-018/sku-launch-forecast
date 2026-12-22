@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 import { type ProductSummaryRow } from "../lib/filters";
+import { formatUnits } from "../lib/format";
 
 // Changes 4 and 12 both land in src/routes/BuyPlan.tsx.
 export default function BuyPlan({
@@ -23,15 +24,15 @@ export default function BuyPlan({
       <div className="kpi-grid">
         <div className="kpi-card">
           <span className="kpi-label">Products in plan</span>
-          <strong className="kpi-value">{filteredRows.length.toLocaleString()}</strong>
+          <strong className="kpi-value">{formatUnits(filteredRows.length)}</strong>
         </div>
         <div className="kpi-card">
           <span className="kpi-label">Expected 8-week units</span>
-          <strong className="kpi-value">{Math.round(totalExpected).toLocaleString()}</strong>
+          <strong className="kpi-value">{formatUnits(totalExpected)}</strong>
         </div>
         <div className="kpi-card">
           <span className="kpi-label">Recommended buy units</span>
-          <strong className="kpi-value">{Math.round(totalBuy).toLocaleString()}</strong>
+          <strong className="kpi-value">{formatUnits(totalBuy)}</strong>
         </div>
       </div>
 
@@ -59,11 +60,11 @@ export default function BuyPlan({
                   </td>
                   <td>{row.sku_name}</td>
                   <td>{row.category}</td>
-                  <td className="num">{Math.round(row.p10_total).toLocaleString()}</td>
-                  <td className="num">{Math.round(row.p50_total).toLocaleString()}</td>
-                  <td className="num">{Math.round(row.p90_total).toLocaleString()}</td>
-                  <td className="num">{row.buy_qty.toLocaleString()}</td>
-                  <td className="num">{row.ratio_used.toFixed(2)}</td>
+                  <td className="num">{formatUnits(row.p10_total)}</td>
+                  <td className="num">{formatUnits(row.p50_total)}</td>
+                  <td className="num">{formatUnits(row.p90_total)}</td>
+                  <td className="num">{formatUnits(row.buy_qty)}</td>
+                  <td className="num">{formatUnits(row.ratio_used, { decimals: 2 })}</td>
                   <td>
                     <span className={row.is_low_conf ? "badge badge-warn" : "badge badge-ok"}>
                       {row.is_low_conf ? "Needs closer look" : "Ready"}
