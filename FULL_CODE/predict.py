@@ -13,8 +13,10 @@ import numpy as np
 import pandas as pd
 
 import calibrate
+import config as config_mod
 from config import (
     CONF_PERCENTILE,
+    CV_STRATEGY,
     HORIZON,
     K_NEIGHBOURS,
     MODE,
@@ -194,7 +196,11 @@ def _validate_run_id(run_id: object, source: str) -> str:
     return run_id.strip()
 
 
-def validate_artifact_settings(settings: object, source: str = "artifact") -> dict:
+def validate_artifact_settings(
+    settings: object,
+    source: str = "artifact",
+    expected_cv_strategy: str | None = None,
+) -> dict:
     """Validate required model/calibration provenance settings dictionary."""
     if not isinstance(settings, dict):
         raise ValueError(f"{source} 'settings' must be a dictionary.")
@@ -234,12 +240,24 @@ def validate_artifact_settings(settings: object, source: str = "artifact") -> di
             f"{source} settings['target_coverage'] must be in (0, 1), got {cov_val!r}"
         )
 
+    cv_val = settings.get("cv_strategy", "sku")
+    if not isinstance(cv_val, str) or cv_val not in ("sku", "cluster"):
+        raise ValueError(
+            f"{source} settings['cv_strategy'] must be 'sku' or 'cluster', got {cv_val!r}"
+        )
+    active_cv = str(config_mod.CV_STRATEGY if expected_cv_strategy is None else expected_cv_strategy)
+    if cv_val != active_cv:
+        raise ValueError(
+            f"{source} settings['cv_strategy']={cv_val!r} does not match active run strategy {active_cv!r}."
+        )
+
     return {
         "mode": mode_val,
         "k": k_val,
         "percentile": pct_val,
         "use_confidence_fallback": fb_val,
         "target_coverage": cov_val,
+        "cv_strategy": cv_val,
     }
 
 
@@ -249,8 +267,10 @@ def build_artifact_settings(
     percentile: float = CONF_PERCENTILE,
     use_confidence_fallback: bool = False,
     target_coverage: float = TARGET_COVERAGE,
+    cv_strategy: str | None = None,
 ) -> dict:
     """Build and validate canonical provenance settings stored across paired artifacts."""
+    selected_cv = str(config_mod.CV_STRATEGY if cv_strategy is None else cv_strategy)
     return validate_artifact_settings(
         {
             "mode": mode,
@@ -258,8 +278,10 @@ def build_artifact_settings(
             "percentile": percentile,
             "use_confidence_fallback": use_confidence_fallback,
             "target_coverage": target_coverage,
+            "cv_strategy": selected_cv,
         },
         source="pipeline configuration",
+        expected_cv_strategy=selected_cv,
     )
 
 
@@ -267,6 +289,7 @@ def validate_artifact_metadata(
     artifact: dict,
     source: str = "artifact",
     expected_mode: str | None = None,
+    expected_cv_strategy: str | None = None,
 ) -> tuple[str, dict]:
     """Validate artifact run_id and settings provenance fields."""
     if not isinstance(artifact, dict):
@@ -280,7 +303,11 @@ def validate_artifact_metadata(
         )
 
     run_id = _validate_run_id(artifact["run_id"], source)
-    settings = validate_artifact_settings(artifact["settings"], source=source)
+    settings = validate_artifact_settings(
+        artifact["settings"],
+        source=source,
+        expected_cv_strategy=expected_cv_strategy,
+    )
 
     if expected_mode is not None and settings["mode"] != expected_mode:
         raise ValueError(
@@ -323,7 +350,7 @@ def validate_artifact_pair(
         )
 
     mismatches: list[str] = []
-    for key in ("mode", "k", "use_confidence_fallback"):
+    for key in ("mode", "k", "use_confidence_fallback", "cv_strategy"):
         if bundle_settings[key] != cal_settings[key]:
             mismatches.append(f"{key}: model_bundle={bundle_settings[key]!r} vs calibration={cal_settings[key]!r}")
     for key in ("percentile", "target_coverage"):
@@ -424,7 +451,11 @@ def build_buy_ratio_artifact(
         # Team decision T1 (how low-confidence SKUs use the ratios) is not made here.
         "low_conf_rule": None,
     }
-    validate_buy_ratio_artifact(artifact, source="buy-ratio artifact")
+    validate_buy_ratio_artifact(
+        artifact,
+        source="buy-ratio artifact",
+        expected_cv_strategy=artifact["settings"].get("cv_strategy"),
+    )
     return artifact
 
 
@@ -432,6 +463,7 @@ def validate_buy_ratio_artifact(
     artifact: dict,
     source: str = "buy-ratio artifact",
     expected_mode: str | None = None,
+    expected_cv_strategy: str | None = None,
 ) -> tuple[str, dict]:
     """Validate buy_ratios.joblib content, recomputing ratios and reference quantiles."""
     if not isinstance(artifact, dict):
@@ -444,7 +476,12 @@ def validate_buy_ratio_artifact(
         raise ValueError(
             f"{source} has schema_version {artifact.get('schema_version')!r}; expected {BUY_RATIO_SCHEMA_VERSION}."
         )
-    run_id, settings = validate_artifact_metadata(artifact, source, expected_mode=expected_mode)
+    run_id, settings = validate_artifact_metadata(
+        artifact,
+        source,
+        expected_mode=expected_mode,
+        expected_cv_strategy=expected_cv_strategy,
+    )
 
     if artifact.get("method") != BUY_RATIO_METHOD:
         raise ValueError(f"{source} has method {artifact.get('method')!r}; expected {BUY_RATIO_METHOD!r}.")
@@ -532,6 +569,7 @@ def save_buy_ratios(artifact: dict, path: str | Path = DEFAULT_BUY_RATIOS_PATH) 
 def load_buy_ratios(
     path: str | Path = DEFAULT_BUY_RATIOS_PATH,
     mode: str = MODE,
+    expected_cv_strategy: str | None = None,
 ) -> dict:
     """Load and validate buy_ratios.joblib written by run.py."""
     _validate_final_mode(mode)
@@ -541,7 +579,12 @@ def load_buy_ratios(
             f"Required buy-ratio artifact not found: {p}. Regenerate all artifacts via run.py."
         )
     artifact = joblib.load(p)
-    validate_buy_ratio_artifact(artifact, source=f"buy-ratio artifact at {p}", expected_mode=mode)
+    validate_buy_ratio_artifact(
+        artifact,
+        source=f"buy-ratio artifact at {p}",
+        expected_mode=mode,
+        expected_cv_strategy=expected_cv_strategy,
+    )
     return artifact
 
 
@@ -562,7 +605,7 @@ def validate_artifact_set(
             f"buy-ratio artifact has {br_run_id!r}. Refusing to pair artifacts from different runs."
         )
     mismatches: list[str] = []
-    for key in ("mode", "k", "use_confidence_fallback"):
+    for key in ("mode", "k", "use_confidence_fallback", "cv_strategy"):
         if settings[key] != br_settings[key]:
             mismatches.append(f"{key}: model_bundle={settings[key]!r} vs buy_ratios={br_settings[key]!r}")
     for key in ("percentile", "target_coverage"):
@@ -579,6 +622,7 @@ def load_model_bundle(
     model_path: str | Path = DEFAULT_MODEL_PATH,
     mode: str = MODE,
     require_metadata: bool = True,
+    expected_cv_strategy: str | None = None,
 ) -> dict:
     """Load a fitted final-mode model bundle artifact produced by run.py / model.fit_full_model()."""
     _validate_final_mode(mode)
@@ -590,7 +634,12 @@ def load_model_bundle(
             "before invoking predict.py."
         )
     bundle = joblib.load(path)
-    validate_model_bundle(bundle, mode=mode, require_metadata=require_metadata)
+    validate_model_bundle(
+        bundle,
+        mode=mode,
+        require_metadata=require_metadata,
+        expected_cv_strategy=expected_cv_strategy,
+    )
     return bundle
 
 
@@ -632,6 +681,7 @@ def load_calibration_artifact(
     calibration_path: str | Path = DEFAULT_CALIBRATION_PATH,
     mode: str = MODE,
     require_metadata: bool = True,
+    expected_cv_strategy: str | None = None,
 ) -> dict:
     """Load and validate full saved JSON calibration artifact including run_id and settings."""
     _validate_final_mode(mode)
@@ -655,7 +705,12 @@ def load_calibration_artifact(
 
     _extract_calibration_q(payload, str(path))
     if require_metadata or "run_id" in payload or "settings" in payload:
-        validate_artifact_metadata(payload, f"Calibration artifact at {path}", expected_mode=mode)
+        validate_artifact_metadata(
+            payload,
+            f"Calibration artifact at {path}",
+            expected_mode=mode,
+            expected_cv_strategy=expected_cv_strategy,
+        )
 
     return payload
 
@@ -865,6 +920,7 @@ def validate_model_bundle(
     model_bundle: dict,
     mode: str = MODE,
     require_metadata: bool = False,
+    expected_cv_strategy: str | None = None,
 ) -> None:
     """Validate structure and required components of a model.fit_full_model() bundle."""
     _validate_final_mode(mode)
@@ -912,7 +968,12 @@ def validate_model_bundle(
         _validate_group_curves(model_bundle["group_curves"])
 
     if require_metadata or "run_id" in model_bundle or "settings" in model_bundle:
-        validate_artifact_metadata(model_bundle, "model_bundle", expected_mode=mode)
+        validate_artifact_metadata(
+            model_bundle,
+            "model_bundle",
+            expected_mode=mode,
+            expected_cv_strategy=expected_cv_strategy,
+        )
 
 
 def validate_new_skus_df(

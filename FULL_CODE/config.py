@@ -24,6 +24,7 @@ POOL_K = 5
 USE_PARTIAL_POOLING = False
 TARGET_TRANSFORM = "raw"  # "raw" or "log1p"
 VOLUME_WEIGHTED = False
+CV_STRATEGY = "sku"  # "sku" or "cluster"
 BASELINE_EPS = 1e-9
 FINAL_EPS = 0.25
 CONF_PERCENTILE = 75

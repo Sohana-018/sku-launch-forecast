@@ -7,9 +7,12 @@ import json
 import os
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
+from sklearn.cluster import KMeans
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
-from config import DAYS_PER_WEEK, HORIZON, MIN_LAUNCH_DATE, MODE, TRAIN_CUTOFF
+from config import DAYS_PER_WEEK, HORIZON, MIN_LAUNCH_DATE, MODE, MONTHS_PER_YEAR, SEED, TRAIN_CUTOFF
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO_DATA_DIR = ROOT / "data"
@@ -369,6 +372,57 @@ def summarize_new_skus(new_skus: pd.DataFrame, attrs: pd.DataFrame) -> None:
     print(f"brand tiers not in history ({len(unseen_tiers)}): {unseen_tiers}")
     print(f"colours not in history ({len(unseen_colours)}): {unseen_colours}")
     print(f"blank materials: {new_blanks:,} in new_skus vs {hist_blanks:,} in history")
+
+
+def cluster_assignments(
+    attrs_df: pd.DataFrame,
+    n_clusters: int = 8,
+    seed: int = SEED,
+) -> pd.Series:
+    """Cluster SKUs deterministically on final-mode attribute vectors using scikit-learn."""
+    if isinstance(n_clusters, bool) or int(n_clusters) < 2:
+        raise ValueError(f"n_clusters must be at least 2 (got {n_clusters!r}); cannot form single cluster.")
+
+    work = attrs_df.copy()
+    work["sku_id"] = work["sku_id"].astype(str).str.strip()
+    dedup = work.drop_duplicates("sku_id", keep="first").sort_values("sku_id").reset_index(drop=True)
+    if len(dedup) < 2:
+        raise ValueError("Cannot cluster fewer than 2 unique SKUs.")
+
+    mkt_col = "marketing_spend_flag" if "marketing_spend_flag" in dedup.columns else "marketing"
+    cat_cols = ["category", "sub_category", "price_band", "brand_tier"]
+    cat_frame = dedup[cat_cols].fillna("").astype(str).apply(lambda col: col.str.strip())
+
+    encoder = OneHotEncoder(sparse_output=False)
+    cat_mat = encoder.fit_transform(cat_frame)
+
+    months = pd.to_numeric(dedup["launch_month"], errors="raise").to_numpy(dtype=float)
+    angles = 2.0 * np.pi * months / float(MONTHS_PER_YEAR)
+    mkt_vals = pd.to_numeric(dedup[mkt_col], errors="raise").to_numpy(dtype=float)
+    num_mat = np.column_stack([np.sin(angles), np.cos(angles), mkt_vals])
+
+    X_raw = np.hstack([cat_mat, num_mat])
+    n_distinct = len(np.unique(np.round(X_raw, 12), axis=0))
+    if n_distinct < 2:
+        raise ValueError(
+            "All SKUs share identical attribute vectors (single cluster); cannot form cluster folds."
+        )
+
+    X_scaled = StandardScaler().fit_transform(X_raw)
+    k_eff = min(int(n_clusters), n_distinct, len(dedup))
+    km = KMeans(n_clusters=k_eff, random_state=int(seed), n_init=10)
+    labels = km.fit_predict(X_scaled)
+    if len(np.unique(labels)) < 2:
+        raise ValueError("Clustering produced only a single cluster; cannot form cluster folds.")
+
+    cluster_map = dict(zip(dedup["sku_id"], [int(lbl) for lbl in labels]))
+    ordered_ids = work.drop_duplicates("sku_id", keep="first")["sku_id"].tolist()
+    return pd.Series(
+        [cluster_map[sid] for sid in ordered_ids],
+        index=pd.Index(ordered_ids, name="sku_id"),
+        name="cluster",
+        dtype=int,
+    )
 
 
 if __name__ == "__main__":
