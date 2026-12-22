@@ -183,6 +183,41 @@ export interface WorstDevSku {
   inside_band_share: number;
 }
 
+export interface OriginHoldoutEntry {
+  origin: string;
+  n_train_skus: number;
+  n_dev_skus: number;
+  q: number;
+  holdout_before: MetricSet;
+  holdout_after: MetricSet;
+  baseline_holdout?: MetricSet;
+}
+
+export interface BootstrapInterval {
+  point_diff: number;
+  mean_diff: number;
+  ci_low: number;
+  ci_high: number;
+  share_a_beats_b: number;
+  n_skus: number;
+  n_boot: number;
+}
+
+export interface BootstrapComparison {
+  metric: string;
+  direction: string;
+  per_origin: Record<string, BootstrapInterval>;
+  pooled: BootstrapInterval;
+}
+
+export interface BootstrapSection {
+  source: string;
+  baseline_method: string;
+  baseline_verification: string;
+  ours_vs_baseline: BootstrapComparison;
+  calibrated_vs_uncalibrated: BootstrapComparison;
+}
+
 export interface MetricsFinal {
   generated_at: string;
   generated_by: string;
@@ -220,4 +255,6 @@ export interface MetricsFinal {
     decision: string;
   };
   five_worst_dev_skus: WorstDevSku[];
+  dev_holdout_by_origin?: Record<string, OriginHoldoutEntry>;
+  bootstrap?: BootstrapSection;
 }

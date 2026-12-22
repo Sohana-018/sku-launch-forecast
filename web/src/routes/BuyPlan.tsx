@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
+import FilterBar from "../components/FilterBar";
 import {
   BUY_EXPORT_FILENAME,
   buildBuyPlanCsv,
@@ -179,7 +180,12 @@ export default function BuyPlan({
     <section className="page-section">
       <header className="page-header">
         <h1>Buy plan</h1>
+        <p className="page-subtitle">
+          Adjust quantities, pack rounding, and unit-price budgets before exporting.
+        </p>
       </header>
+
+      <FilterBar />
 
       <div className="kpi-grid">
         <div className="kpi-card">

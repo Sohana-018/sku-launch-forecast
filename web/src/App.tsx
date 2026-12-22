@@ -1,6 +1,6 @@
 import { useMemo, type ReactNode } from "react";
-import { Navigate, Route, Routes } from "react-router-dom";
-import Sidebar from "./components/Sidebar";
+import { Navigate, Route, Routes, useLocation } from "react-router-dom";
+import TopNav from "./components/TopNav";
 import { useArtifacts } from "./lib/ArtifactsContext";
 import { useDecisions } from "./lib/decisions";
 import { buildProductRows, FiltersProvider, useFilters } from "./lib/filters";
@@ -18,7 +18,7 @@ function EmptyFilterState() {
   return (
     <section className="panel empty-state" role="status">
       <h1>No matching products</h1>
-      <p>No products match these filters. Clear them in the sidebar.</p>
+      <p>No products match the current filters.</p>
       <button type="button" className="btn-primary" onClick={resetFilters}>
         Clear filters
       </button>
@@ -64,47 +64,50 @@ function FilteredView({
 }
 
 function AppShell() {
+  const location = useLocation();
   return (
     <div className="app-shell">
-      <Sidebar />
+      <TopNav />
       <main className="app-main">
-        <Routes>
-          <Route path="/" element={<Navigate to="/overview" replace />} />
-          <Route
-            path="/overview"
-            element={
-              <ArtifactsReady>
-                <FilteredView render={(rows) => <Overview filteredRows={rows} />} />
-              </ArtifactsReady>
-            }
-          />
-          <Route
-            path="/buy"
-            element={
-              <ArtifactsReady>
-                <FilteredView render={(rows) => <BuyPlan filteredRows={rows} />} />
-              </ArtifactsReady>
-            }
-          />
-          <Route
-            path="/product/:sku"
-            element={
-              <ArtifactsReady>
-                <ProductDetail />
-              </ArtifactsReady>
-            }
-          />
-          <Route path="/new" element={<NewProduct />} />
-          <Route
-            path="/accuracy"
-            element={
-              <ArtifactsReady>
-                <Accuracy />
-              </ArtifactsReady>
-            }
-          />
-          <Route path="*" element={<NotFound />} />
-        </Routes>
+        <div key={location.pathname} className="app-container page-enter">
+          <Routes>
+            <Route path="/" element={<Navigate to="/overview" replace />} />
+            <Route
+              path="/overview"
+              element={
+                <ArtifactsReady>
+                  <FilteredView render={(rows) => <Overview filteredRows={rows} />} />
+                </ArtifactsReady>
+              }
+            />
+            <Route
+              path="/buy"
+              element={
+                <ArtifactsReady>
+                  <FilteredView render={(rows) => <BuyPlan filteredRows={rows} />} />
+                </ArtifactsReady>
+              }
+            />
+            <Route
+              path="/product/:sku"
+              element={
+                <ArtifactsReady>
+                  <ProductDetail />
+                </ArtifactsReady>
+              }
+            />
+            <Route path="/new" element={<NewProduct />} />
+            <Route
+              path="/accuracy"
+              element={
+                <ArtifactsReady>
+                  <Accuracy />
+                </ArtifactsReady>
+              }
+            />
+            <Route path="*" element={<NotFound />} />
+          </Routes>
+        </div>
       </main>
     </div>
   );

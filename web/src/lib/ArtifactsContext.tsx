@@ -50,6 +50,7 @@ export function ArtifactsProvider({ children }: { children: ReactNode }) {
   );
 }
 
+// oxlint-disable-next-line react/only-export-components
 export function useArtifacts(): ArtifactsContextValue {
   const ctx = useContext(ArtifactsContext);
   if (!ctx) {

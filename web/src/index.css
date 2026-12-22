@@ -1,22 +1,67 @@
-:root {
+:root,
+[data-theme="light"] {
   color-scheme: light;
-  --bg: #ffffff;
-  --surface: #f9fafb;
-  --text: #111827;
-  --text-muted: #4b5563;
-  --border: #e5e7eb;
-  --accent: #1d4ed8;
-  --accent-soft: #eff6ff;
-  --warn-bg: #fef3c7;
-  --warn-text: #92400e;
-  --ok-bg: #ecfdf5;
-  --ok-text: #065f46;
+  --bg: #f7eee5;
+  --card: #fffaf5;
+  --card-elevated: #ffffff;
+  --surface: #efe3d7;
+  --surface-hover: #e8d5c9;
+  --text: #351a22;
+  --text-muted: #6e4853;
+  --text-subtle: #8c6671;
+  --border: #e2c7c3;
+  --border-strong: #ddaead;
+  --accent: #713b4b;
+  --accent-ink: #f7eee5;
+  --accent-hover: #5c2f3d;
+  --accent-soft: rgba(166, 95, 112, 0.14);
+  --series-secondary: #a65f70;
+  --series-band: rgba(221, 174, 173, 0.48);
+  --bar-muted: #ddaead;
+  --warn-bg: rgba(166, 95, 112, 0.16);
+  --warn-text: #713b4b;
+  --ok-bg: rgba(74, 124, 98, 0.14);
+  --ok-text: #2f5c46;
+  --bad-bg: rgba(113, 59, 75, 0.15);
+  --bad-text: #713b4b;
+  --grid-line: rgba(113, 59, 75, 0.1);
+  --font-serif: "Fraunces", Georgia, "Iowan Old Style", "Palatino Linotype", serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
+    sans-serif;
 
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  font-size: 15px;
+  font-family: var(--font-sans);
+  font-size: 14px;
   line-height: 1.5;
   color: var(--text);
   background: var(--bg);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #1c1216;
+  --card: #26191e;
+  --card-elevated: #2f2026;
+  --surface: #21151a;
+  --surface-hover: #36242c;
+  --text: #f7eee5;
+  --text-muted: #ddaead;
+  --text-subtle: #b78d90;
+  --border: #3d2831;
+  --border-strong: #5c3a47;
+  --accent: #ddaead;
+  --accent-ink: #241319;
+  --accent-hover: #f0cfc9;
+  --accent-soft: rgba(166, 95, 112, 0.24);
+  --series-secondary: #a65f70;
+  --series-band: rgba(166, 95, 112, 0.34);
+  --bar-muted: #713b4b;
+  --warn-bg: rgba(221, 174, 173, 0.16);
+  --warn-text: #f0cfc9;
+  --ok-bg: rgba(134, 189, 158, 0.14);
+  --ok-text: #b7e2c8;
+  --bad-bg: rgba(166, 95, 112, 0.25);
+  --bad-text: #f7d6d5;
+  --grid-line: rgba(221, 174, 173, 0.12);
 }
 
 *,
@@ -29,6 +74,8 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
+  -webkit-font-smoothing: antialiased;
+  transition: background-color 180ms ease, color 180ms ease;
 }
 
 #root {

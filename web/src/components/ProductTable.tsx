@@ -1,4 +1,4 @@
-import { useMemo, type KeyboardEvent } from "react";
+import { useMemo, useState, type KeyboardEvent } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import type { ProductSummaryRow } from "../lib/filters";
 import { formatUnits } from "../lib/format";
@@ -17,6 +17,7 @@ export type SortDir = "asc" | "desc";
 
 const DEFAULT_SORT: SortKey = "expected";
 const DEFAULT_DIR: SortDir = "desc";
+const PAGE_SIZE_OPTIONS = [15, 25, 50, 0] as const;
 
 const NUMERIC_KEYS = new Set<SortKey>(["low", "expected", "high", "order", "unsure"]);
 
@@ -103,6 +104,8 @@ export default function ProductTable({
 }) {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
+  const [pageSize, setPageSize] = useState<number>(15);
+  const [page, setPage] = useState<number>(1);
 
   const sortKey = parseSortKey(searchParams.get("sort"));
   const sortDir = parseSortDir(searchParams.get("dir"), sortKey);
@@ -112,6 +115,13 @@ export default function ProductTable({
     copy.sort((a, b) => compareRows(a, b, sortKey, sortDir));
     return copy;
   }, [filteredRows, sortKey, sortDir]);
+
+  const effectivePageSize = pageSize === 0 ? sortedRows.length || 1 : pageSize;
+  const totalPages = Math.max(1, Math.ceil(sortedRows.length / effectivePageSize));
+  const safePage = Math.min(page, totalPages);
+  const startIdx = (safePage - 1) * effectivePageSize;
+  const endIdx = Math.min(startIdx + effectivePageSize, sortedRows.length);
+  const visibleRows = pageSize === 0 ? sortedRows : sortedRows.slice(startIdx, endIdx);
 
   function toggleSort(nextKey: SortKey) {
     const next = new URLSearchParams(searchParams);
@@ -123,6 +133,7 @@ export default function ProductTable({
     }
     next.set("sort", nextKey);
     next.set("dir", nextDir);
+    setPage(1);
     setSearchParams(next, { replace: true });
   }
 
@@ -143,9 +154,31 @@ export default function ProductTable({
 
   return (
     <section className="product-table-section">
-      <p className="table-count-line" data-testid="table-count">
-        Showing {formatUnits(filteredRows.length)} of {formatUnits(totalCount)} products
-      </p>
+      <div className="table-toolbar">
+        <p className="table-count-line" data-testid="table-count">
+          Showing {formatUnits(sortedRows.length > 0 ? startIdx + 1 : 0)}–{formatUnits(endIdx)} of{" "}
+          {formatUnits(sortedRows.length)}
+          {sortedRows.length !== totalCount ? ` (filtered from ${formatUnits(totalCount)})` : ""}
+        </p>
+
+        <div className="table-page-size">
+          <label htmlFor="catalogue-page-size">Rows</label>
+          <select
+            id="catalogue-page-size"
+            value={pageSize}
+            onChange={(e) => {
+              setPageSize(Number(e.target.value));
+              setPage(1);
+            }}
+          >
+            {PAGE_SIZE_OPTIONS.map((size) => (
+              <option key={size} value={size}>
+                {size === 0 ? "All" : size}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
 
       <div className="panel product-table-panel">
         <div className="product-table-scroll">
@@ -187,7 +220,7 @@ export default function ProductTable({
               </tr>
             </thead>
             <tbody>
-              {sortedRows.map((row) => (
+              {visibleRows.map((row) => (
                 <tr
                   key={row.sku_id}
                   tabIndex={0}
@@ -213,6 +246,32 @@ export default function ProductTable({
             </tbody>
           </table>
         </div>
+
+        {pageSize !== 0 && totalPages > 1 && (
+          <div className="table-pagination" role="navigation" aria-label="Catalogue pagination">
+            <span className="pagination-status">
+              Page <strong>{safePage}</strong> of {totalPages}
+            </span>
+            <div className="pagination-buttons">
+              <button
+                type="button"
+                className="btn-secondary btn-sm"
+                disabled={safePage <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
+                ← Previous
+              </button>
+              <button
+                type="button"
+                className="btn-secondary btn-sm"
+                disabled={safePage >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              >
+                Next →
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </section>
   );
