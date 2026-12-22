@@ -124,6 +124,20 @@ def season(month: int | float) -> float:
     return 1.0 + SEASON_AMP * np.cos(2.0 * np.pi * (month - SEASON_PEAK_MONTH) / MONTHS_PER_YEAR)
 
 
+def season_bucket(month: int | float) -> str:
+    """Return launch quarter 'Q1'..'Q4' from launch_month (1..12)."""
+    try:
+        m_val = float(month)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid launch_month: {month!r}") from exc
+    if not np.isfinite(m_val):
+        raise ValueError(f"Non-finite launch_month: {month!r}")
+    m_int = int(m_val)
+    if m_int < 1 or m_int > 12:
+        raise ValueError(f"launch_month must be in 1..12, got {month!r}")
+    return f"Q{(m_int - 1) // 3 + 1}"
+
+
 def features(sku, encoder=None, mode: str = "baseline") -> np.ndarray:
     """Encode a SKU row/dict into a 1D feature vector for neighbour search."""
     _check_mode(mode)
