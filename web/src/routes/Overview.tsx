@@ -20,6 +20,7 @@ import { useFilters, type ProductSummaryRow } from "../lib/filters";
 import { formatPercent, formatUnits, roundUnits } from "../lib/format";
 import { leftoverRisk } from "../lib/leftover";
 import { buildReviewQueueRows } from "../lib/reviewQueue";
+import { headline, sumBuy, sumExpected } from "../lib/totals";
 
 function formatCategoryLabel(raw: string): string {
   return raw
@@ -63,34 +64,7 @@ export default function Overview({
     return count;
   }, [reviewRows, decisions]);
 
-  const summaryStats = useMemo(() => {
-    let expectedTotal = 0;
-    let buyTotal = 0;
-    let lowConfCount = 0;
-    let topRow: ProductSummaryRow | undefined;
-    for (const row of filteredRows) {
-      expectedTotal += row.p50_total;
-      buyTotal += row.buy_qty;
-      if (row.is_low_conf) lowConfCount += 1;
-      if (!topRow || row.p50_total > topRow.p50_total) {
-        topRow = row;
-      }
-    }
-    const expectedRounded = roundUnits(expectedTotal);
-    const buyRounded = roundUnits(buyTotal);
-    const buyLift =
-      expectedRounded > 0 ? (buyRounded - expectedRounded) / expectedRounded : 0;
-    const lowConfShare =
-      filteredRows.length > 0 ? lowConfCount / filteredRows.length : 0;
-    return {
-      expectedTotal: expectedRounded,
-      buyTotal: buyRounded,
-      buyLift,
-      lowConfCount,
-      lowConfShare,
-      topRow,
-    };
-  }, [filteredRows]);
+  const summaryStats = useMemo(() => headline(filteredRows), [filteredRows]);
 
   const previewWeekly = useMemo(() => {
     if (!data || !summaryStats.topRow) return [];
@@ -99,28 +73,23 @@ export default function Overview({
   }, [data, summaryStats.topRow]);
 
   const categoryComparison = useMemo<CategoryComparison[]>(() => {
-    const map = new Map<string, { expected: number; buy: number; count: number }>();
+    const map = new Map<string, ProductSummaryRow[]>();
     for (const row of filteredRows) {
       const existing = map.get(row.category);
-      if (existing) {
-        existing.expected += row.p50_total;
-        existing.buy += row.buy_qty;
-        existing.count += 1;
-      } else {
-        map.set(row.category, { expected: row.p50_total, buy: row.buy_qty, count: 1 });
-      }
+      if (existing) existing.push(row);
+      else map.set(row.category, [row]);
     }
     return Array.from(map.entries())
-      .map(([rawCategory, vals]) => {
-        const expected = roundUnits(vals.expected);
-        const buy = roundUnits(vals.buy);
+      .map(([rawCategory, catRows]) => {
+        const expected = roundUnits(sumExpected(catRows));
+        const buy = roundUnits(sumBuy(catRows));
         return {
           rawCategory,
           category: formatCategoryLabel(rawCategory),
           expected,
           buy,
           bufferUnits: buy - expected,
-          count: vals.count,
+          count: catRows.length,
         };
       })
       .sort((a, b) => b.buy - a.buy);
@@ -164,12 +133,14 @@ export default function Overview({
       <div className="metric-bar" aria-label="Portfolio summary">
         <div className="metric-cell">
           <span className="metric-label">Expected demand</span>
-          <strong className="metric-value">{formatUnits(summaryStats.expectedTotal)}</strong>
+          <strong className="metric-value">
+            {formatUnits(roundUnits(summaryStats.expectedTotal))}
+          </strong>
           <span className="metric-sub">8-week total units</span>
         </div>
         <div className="metric-cell">
           <span className="metric-label">Recommended buy</span>
-          <strong className="metric-value">{formatUnits(summaryStats.buyTotal)}</strong>
+          <strong className="metric-value">{formatUnits(roundUnits(summaryStats.buyTotal))}</strong>
           <span className="metric-sub">
             {summaryStats.buyLift >= 0 ? "+" : ""}
             {formatPercent(summaryStats.buyLift, 1)} vs expected
@@ -190,6 +161,10 @@ export default function Overview({
           <span className="metric-sub">widest forecast ranges</span>
         </div>
       </div>
+
+      <p className="panel-caption" data-testid="totals-rounding-caption">
+        Totals are summed before rounding, so they can differ by a unit from the rounded rows below.
+      </p>
 
       <p className="panel-caption" data-testid="overview-leftover-line">
         {formatUnits(highLeftoverCount)} of {formatUnits(filteredRows.length)} orders would leave

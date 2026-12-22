@@ -135,7 +135,7 @@ export default function ProductDetail() {
                 <span>How the expected units add up</span>
                 <span aria-hidden="true">{breakdownOpen ? "▲" : "▼"}</span>
               </button>
-              {breakdownOpen && <Breakdown explanation={explanationRow} />}
+              {breakdownOpen && <Breakdown explanation={explanationRow} expectedTotal={row.p50_total} />}
             </section>
           )}
         </>

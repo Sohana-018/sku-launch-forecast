@@ -20,7 +20,9 @@ import {
   formatSignedCost,
   formatSignedUnits,
   formatUnits,
+  roundUnits,
 } from "../lib/format";
+import { sumBuy, sumExpected } from "../lib/totals";
 
 // Changes 4 and 12 both land in src/routes/BuyPlan.tsx.
 interface DraftInputs {
@@ -95,13 +97,15 @@ export default function BuyPlan({
     setSaveMessage("");
   }
 
-  let totalBuy = 0;
-  let totalExpected = 0;
-  for (const row of filteredRows) {
-    const saved = overridesBySku.get(row.sku_id);
-    totalBuy += saved ? saved.ordered : row.buy_qty;
-    totalExpected += row.p50_total;
-  }
+  const totalExpected = roundUnits(sumExpected(filteredRows));
+  const totalBuy = roundUnits(
+    sumBuy(
+      filteredRows.map((row) => {
+        const saved = overridesBySku.get(row.sku_id);
+        return { buy_qty: saved ? saved.ordered : row.buy_qty };
+      }),
+    ),
+  );
 
   const yourQty = sanitizeQty(activeDraft.yourQty);
   const packSize = sanitizePackSize(activeDraft.packSize);

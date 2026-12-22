@@ -4,5 +4,34 @@
   "rules": {
     "react/rules-of-hooks": "error",
     "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
+  },
+  "overrides": [
+    {
+      "files": [
+        "src/lib/totals.ts",
+        "src/lib/productDetail.ts",
+        "src/lib/buyPlan.ts",
+        "src/lib/leftover.ts",
+        "src/routes/Overview.tsx",
+        "src/routes/BuyPlan.tsx",
+        "src/routes/ProductDetail.tsx",
+        "src/routes/NewProduct.tsx",
+        "src/components/*.tsx"
+      ],
+      "rules": {
+        "no-restricted-properties": [
+          "error",
+          {
+            "object": "Math",
+            "property": "round",
+            "message": "Use roundUnits from format.ts for unit rounding."
+          },
+          {
+            "property": "toFixed",
+            "message": "Use formatUnits from format.ts for unit formatting."
+          }
+        ]
+      }
+    }
+  ]
 }

@@ -11,13 +11,14 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { formatUnits } from "../lib/format";
+import { formatUnits, roundUnits } from "../lib/format";
 import {
   buildHolidayLegendLine,
   buildWeeklyChartData,
   shouldNumberHolidayRuns,
   type HolidayRun,
 } from "../lib/productDetail";
+import { sumWeekly } from "../lib/totals";
 import type { HolidayWeekRow, WeeklyRow } from "../lib/types";
 
 function HolidayRunLabel({
@@ -95,6 +96,8 @@ export default function WeeklyChart({
     [points, runs, numbered],
   );
 
+  const weeklyExpectedTotal = useMemo(() => roundUnits(sumWeekly(points)), [points]);
+
   if (points.length === 0) {
     return (
       <div className="panel">
@@ -105,7 +108,12 @@ export default function WeeklyChart({
 
   return (
     <section className="panel weekly-chart-panel" aria-label="Weekly forecast chart">
-      <h2>8-week forecast</h2>
+      <div className="panel-header">
+        <h2>8-week forecast</h2>
+        <span className="panel-caption" data-testid="weekly-expected-total">
+          8-week expected total: <strong>{formatUnits(weeklyExpectedTotal)} units</strong>
+        </span>
+      </div>
       <div className="chart-container" data-testid="weekly-chart" ref={containerRef}>
         <ResponsiveContainer width="100%" height={330}>
           <ComposedChart
@@ -202,6 +210,9 @@ export default function WeeklyChart({
       </div>
       <p className="chart-legend-line" data-testid="holiday-legend">
         {legendLine}
+      </p>
+      <p className="panel-caption" data-testid="weekly-rounding-caption">
+        Weekly figures are rounded for display; the 8-week total is summed before rounding.
       </p>
     </section>
   );
