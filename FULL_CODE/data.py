@@ -19,7 +19,8 @@ REQUIRED_DATA_FILES = (
     "holiday_calendar.csv",
     "new_skus.csv",
 )
-MANIFEST_FILES = (*REQUIRED_DATA_FILES, "dev_truth.csv", "store_clusters.csv")
+OPTIONAL_MANIFEST_FILES = ("dev_truth.csv", "store_clusters.csv")
+MANIFEST_FILES = (*REQUIRED_DATA_FILES, *OPTIONAL_MANIFEST_FILES)
 
 
 def resolve_data_dir(data_dir: str | Path | None = None) -> Path:
@@ -85,7 +86,7 @@ def input_manifest(data_dir: Path) -> dict:
 
 
 def verify_inputs(data_dir: Path, manifest_path: Path, require_all: bool = False) -> None:
-    """Verify present data_dir CSVs against manifest_path (all pinned files if require_all=True)."""
+    """Verify present data_dir CSVs against manifest_path (required files must exist if require_all=True)."""
     base = Path(data_dir)
     m_path = Path(manifest_path)
     if not m_path.is_file():
@@ -107,7 +108,7 @@ def verify_inputs(data_dir: Path, manifest_path: Path, require_all: bool = False
         expected_hash = str(expected.get("sha256", "<unknown>"))
         file_path = base / file_name
         if not file_path.is_file():
-            if require_all:
+            if require_all and file_name in REQUIRED_DATA_FILES:
                 raise ValueError(
                     f"The input data is not the data this project was built on: missing '{file_name}' in {base} "
                     f"(expected sha256={expected_hash}, actual sha256=<missing>)."
