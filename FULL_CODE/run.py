@@ -380,6 +380,15 @@ def _per_sku_origin_rows(
     ].copy()
     target_base_attrs = raw_history_attrs[raw_history_attrs["sku_id"].isin(dev_ids)].copy()
     base_pred = baseline_mod.fit_predict(train_base_attrs, train_base_curves, target_base_attrs)
+    base_all_df = base_pred.merge(
+        weekly_df[["sku_id", "week_number", "actual_units"]],
+        on=["sku_id", "week_number"],
+        how="left",
+        validate="one_to_one",
+    )
+    baseline_agg = calibrate.interval_metrics(
+        base_all_df, target_coverage=target_coverage, alpha=ALPHA
+    )
 
     launch_map = (
         raw_history_attrs.drop_duplicates("sku_id")
@@ -458,7 +467,7 @@ def _per_sku_origin_rows(
                 "baseline_primary_score": float(base_metrics["primary_score"]),
             }
         )
-    return rows
+    return rows, baseline_agg
 
 
 def run_rolling_origins(
@@ -521,23 +530,23 @@ def run_rolling_origins(
             )
             c_start, c_end = cutoff, next_cutoff
 
+        origin_rows, baseline_agg = _per_sku_origin_rows(
+            origin_label=origin_label,
+            cutoff=cutoff,
+            weekly_df=weekly_capture[0],
+            raw_history_attrs=raw_history_attrs,
+            baseline_curves=base_curves,
+            target_coverage=target_cov,
+        )
         reports[cutoff] = report
         json_payload[cutoff] = {
             **report,
             "origin": origin_label,
             "cohort_start": c_start,
             "cohort_end": c_end,
+            "baseline_holdout": baseline_agg,
         }
-        csv_rows.extend(
-            _per_sku_origin_rows(
-                origin_label=origin_label,
-                cutoff=cutoff,
-                weekly_df=weekly_capture[0],
-                raw_history_attrs=raw_history_attrs,
-                baseline_curves=base_curves,
-                target_coverage=target_cov,
-            )
-        )
+        csv_rows.extend(origin_rows)
 
     out_dir = Path(output_dir) if output_dir is not None else Path(__file__).resolve().parent / "artifacts"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -548,6 +557,11 @@ def run_rolling_origins(
         json.dumps(json_payload, indent=2, allow_nan=False) + "\n", encoding="utf-8"
     )
     return reports
+
+
+def save_dev_holdout_report(report: dict, output_path: str | Path) -> Path:
+    """Serialize the dev holdout comparison to strict JSON."""
+    out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     return out

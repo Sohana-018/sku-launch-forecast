@@ -88,3 +88,10 @@ def test_rolling_origins_disjoint_cohorts_and_non_decreasing_train(tmp_path) -> 
     launches = pd.to_datetime(by_origin["launch_date"])
     cutoffs_ts = pd.to_datetime(by_origin["train_cutoff"])
     assert bool((launches >= cutoffs_ts).all())
+
+    assert callable(run_mod.save_dev_holdout_report)
+    import json
+
+    saved_json = json.loads(json_path.read_text(encoding="utf-8"))
+    o1_base = saved_json[config.TRAIN_CUTOFFS[0]]["baseline_holdout"]
+    assert abs(o1_base["primary_score"] - 0.6257) < 1e-4

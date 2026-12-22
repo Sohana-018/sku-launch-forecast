@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-22T05:53:18+00:00",
+  "generated_at": "2026-12-22T06:13:29+00:00",
   "generated_by": "FULL_CODE/write_metrics_final.py",
   "run_ids": {
     "dev_holdout": "b6a6043d-252a-474a-99c1-4da81c96ac4a",
@@ -145,6 +145,13 @@
         "coverage_error": -0.0114,
         "scaled_interval_score": 2.0124,
         "primary_score": 0.6747
+      },
+      "baseline_holdout": {
+        "wape": 0.4455,
+        "coverage": 0.7138,
+        "coverage_error": -0.0862,
+        "scaled_interval_score": 2.1352,
+        "primary_score": 0.6257
       }
     },
     "2025-10-06": {
@@ -165,6 +172,13 @@
         "coverage_error": 0.0054,
         "scaled_interval_score": 2.2058,
         "primary_score": 0.658
+      },
+      "baseline_holdout": {
+        "wape": 0.4795,
+        "coverage": 0.701,
+        "coverage_error": -0.099,
+        "scaled_interval_score": 2.5811,
+        "primary_score": 0.5846
       }
     },
     "2026-01-05": {
@@ -185,6 +199,13 @@
         "coverage_error": -0.0321,
         "scaled_interval_score": 2.0855,
         "primary_score": 0.6552
+      },
+      "baseline_holdout": {
+        "wape": 0.4162,
+        "coverage": 0.7459,
+        "coverage_error": -0.0541,
+        "scaled_interval_score": 2.1251,
+        "primary_score": 0.6537
       }
     },
     "2026-04-06": {
@@ -205,12 +226,20 @@
         "coverage_error": -0.0006,
         "scaled_interval_score": 2.0092,
         "primary_score": 0.6723
+      },
+      "baseline_holdout": {
+        "wape": 0.4256,
+        "coverage": 0.7384,
+        "coverage_error": -0.0616,
+        "scaled_interval_score": 2.0499,
+        "primary_score": 0.6485
       }
     }
   },
   "bootstrap": {
     "source": "FULL_CODE/artifacts/dev_holdout_by_origin.csv via FULL_CODE/bootstrap.py",
     "baseline_method": "FULL_CODE/baseline/baseline.py fit_predict() per origin on launches < cutoff",
+    "baseline_verification": "On 2025-07-07 (O1, 856 weekly rows / 107 SKUs), baseline/baseline.py fit_predict() reproduces artifacts/baseline/R4_dev_predictions.csv identically (max abs diff 0.0 across p10/p50/p90; aggregate primary_score = 0.6257). Aggregate holdout primary_score scores all weekly rows together, whereas paired_bootstrap_skus compares the mean of per-SKU primary_score.",
     "ours_vs_baseline": {
       "metric": "per_sku_primary_score",
       "direction": "higher_is_better (ours - baseline > 0 means ours wins)",

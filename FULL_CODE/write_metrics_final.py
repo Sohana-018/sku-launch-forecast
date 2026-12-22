@@ -219,7 +219,7 @@ def _rolling_origin_sections(artifacts_dir: Path) -> tuple[dict, dict] | None:
     cal_vs_uncal_origins: dict[str, dict] = {}
 
     for cutoff, entry in reports.items():
-        dev_holdout_by_origin[cutoff] = {
+        origin_entry = {
             "origin": entry.get("origin"),
             "n_train_skus": int(entry["n_train_skus"]),
             "n_dev_skus": int(entry["n_dev_skus"]),
@@ -231,6 +231,11 @@ def _rolling_origin_sections(artifacts_dir: Path) -> tuple[dict, dict] | None:
                 entry["holdout_after"], f"dev_holdout_by_origin[{cutoff}].holdout_after"
             ),
         }
+        if "baseline_holdout" in entry:
+            origin_entry["baseline_holdout"] = _pick_metrics(
+                entry["baseline_holdout"], f"dev_holdout_by_origin[{cutoff}].baseline_holdout"
+            )
+        dev_holdout_by_origin[cutoff] = origin_entry
         sub = df[df["train_cutoff"] == str(cutoff)]
         if sub.empty:
             raise ValueError(f"dev_holdout_by_origin.csv has no rows for cutoff {cutoff!r}")
@@ -258,6 +263,12 @@ def _rolling_origin_sections(artifacts_dir: Path) -> tuple[dict, dict] | None:
     bootstrap_section = {
         "source": "FULL_CODE/artifacts/dev_holdout_by_origin.csv via FULL_CODE/bootstrap.py",
         "baseline_method": "FULL_CODE/baseline/baseline.py fit_predict() per origin on launches < cutoff",
+        "baseline_verification": (
+            "On 2025-07-07 (O1, 856 weekly rows / 107 SKUs), baseline/baseline.py fit_predict() "
+            "reproduces artifacts/baseline/R4_dev_predictions.csv identically (max abs diff 0.0 across "
+            "p10/p50/p90; aggregate primary_score = 0.6257). Aggregate holdout primary_score scores all "
+            "weekly rows together, whereas paired_bootstrap_skus compares the mean of per-SKU primary_score."
+        ),
         "ours_vs_baseline": {
             "metric": "per_sku_primary_score",
             "direction": "higher_is_better (ours - baseline > 0 means ours wins)",

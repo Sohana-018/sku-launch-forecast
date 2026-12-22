@@ -86,7 +86,22 @@
     },
     "origin": "O1",
     "cohort_start": "2025-07-07",
-    "cohort_end": "2025-10-06"
+    "cohort_end": "2025-10-06",
+    "baseline_holdout": {
+      "n_rows": 856,
+      "horizon": 8,
+      "coverage": 0.7137850467289719,
+      "target_coverage": 0.8,
+      "coverage_error": -0.08621495327102813,
+      "wape": 0.4455193039506164,
+      "mean_width": 364.6431074766355,
+      "interval_score": 716.4339953271028,
+      "scaled_interval_score": 2.135176397269002,
+      "c_wape": 0.5544806960493835,
+      "c_cov": 0.8922313084112148,
+      "c_int": 0.4662059006827495,
+      "primary_score": 0.6256771298348462
+    }
   },
   "2025-10-06": {
     "scope": "dev_holdout_trained_before_cutoff",
@@ -175,7 +190,22 @@
     },
     "origin": "O2",
     "cohort_start": "2025-10-06",
-    "cohort_end": "2026-01-05"
+    "cohort_end": "2026-01-05",
+    "baseline_holdout": {
+      "n_rows": 776,
+      "horizon": 8,
+      "coverage": 0.7010309278350515,
+      "target_coverage": 0.8,
+      "coverage_error": -0.09896907216494855,
+      "wape": 0.479502593372252,
+      "mean_width": 377.61146907216494,
+      "interval_score": 919.5856958762887,
+      "scaled_interval_score": 2.581069105955714,
+      "c_wape": 0.520497406627748,
+      "c_cov": 0.8762886597938143,
+      "c_int": 0.35473272351107155,
+      "primary_score": 0.5845805174517631
+    }
   },
   "2026-01-05": {
     "scope": "dev_holdout_trained_before_cutoff",
@@ -264,7 +294,22 @@
     },
     "origin": "O3",
     "cohort_start": "2026-01-05",
-    "cohort_end": "2026-04-06"
+    "cohort_end": "2026-04-06",
+    "baseline_holdout": {
+      "n_rows": 728,
+      "horizon": 8,
+      "coverage": 0.7458791208791209,
+      "target_coverage": 0.8,
+      "coverage_error": -0.05412087912087915,
+      "wape": 0.4161570925859491,
+      "mean_width": 440.08049450549447,
+      "interval_score": 724.1835164835164,
+      "scaled_interval_score": 2.125117803315826,
+      "c_wape": 0.583842907414051,
+      "c_cov": 0.932348901098901,
+      "c_int": 0.46872054917104355,
+      "primary_score": 0.6537010520988125
+    }
   },
   "2026-04-06": {
     "scope": "dev_holdout_trained_before_cutoff",
@@ -353,6 +398,21 @@
     },
     "origin": "O4",
     "cohort_start": "2026-04-06",
-    "cohort_end": null
+    "cohort_end": null,
+    "baseline_holdout": {
+      "n_rows": 344,
+      "horizon": 8,
+      "coverage": 0.7383720930232558,
+      "target_coverage": 0.8,
+      "coverage_error": -0.06162790697674425,
+      "wape": 0.42561704806006384,
+      "mean_width": 421.24825581395345,
+      "interval_score": 662.7191860465117,
+      "scaled_interval_score": 2.049861979049589,
+      "c_wape": 0.5743829519399362,
+      "c_cov": 0.9229651162790697,
+      "c_int": 0.4875345052376028,
+      "primary_score": 0.6485012260193695
+    }
   }
 }
