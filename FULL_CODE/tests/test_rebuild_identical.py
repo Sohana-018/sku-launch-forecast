@@ -142,7 +142,15 @@ def test_run_pipeline_verifies_inputs_and_prints_confirmation(
     manifest_file.write_text(json.dumps(manifest), encoding="utf-8")
     data_mod.verify_inputs(synth_dir, manifest_file, require_all=True)
 
-    # Scoped verify_inputs (require_all=False) skips absent pinned files and absent manifest with a note
+    # Scoped verify_inputs (require_all=False) skips absent pinned files and absent manifest with a note;
+    # with require_all=True, missing optional files do not raise, while a missing required file does.
+    required_only_dir = tmp_path / "required_only_dir"
+    required_only_dir.mkdir()
+    for fname in data_mod.REQUIRED_DATA_FILES:
+        shutil.copy2(synth_dir / fname, required_only_dir / fname)
+    assert all(not (required_only_dir / opt).exists() for opt in data_mod.OPTIONAL_MANIFEST_FILES)
+    data_mod.verify_inputs(required_only_dir, manifest_file, require_all=True)
+
     partial_dir = tmp_path / "partial_dir"
     partial_dir.mkdir()
     shutil.copy2(synth_dir / "new_skus.csv", partial_dir / "new_skus.csv")
