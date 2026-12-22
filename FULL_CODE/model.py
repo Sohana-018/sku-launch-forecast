@@ -14,7 +14,9 @@ from config import (
     HORIZON,
     K_NEIGHBOURS,
     MODE,
+    POOL_K,
     QUANTILES,
+    USE_PARTIAL_POOLING,
 )
 import similarity
 
@@ -332,6 +334,32 @@ def compute_category_averages(attrs_df: pd.DataFrame, sales: np.ndarray) -> dict
     return averages
 
 
+def group_mean_curves(
+    attrs_df: pd.DataFrame,
+    sales: np.ndarray,
+    season_bucket_fn=similarity.season_bucket,
+) -> dict[tuple[str, str] | str, tuple[np.ndarray, int]]:
+    """Compute mean HORIZON-week sales curve and SKU count per (season, sub_category) plus '__overall__'."""
+    sales_arr = np.asarray(sales, dtype=float)
+    assert len(attrs_df) == len(sales_arr), "attrs_df length must match sales length"
+    assert sales_arr.shape[1] == HORIZON, f"sales must have {HORIZON} weekly columns"
+    assert len(sales_arr) >= 1, "Need at least one SKU to build group_mean_curves"
+
+    keys = [
+        (
+            season_bucket_fn(float(month)),
+            str(sub_cat).strip(),
+        )
+        for month, sub_cat in zip(attrs_df["launch_month"], attrs_df["sub_category"])
+    ]
+    groups: dict[tuple[str, str] | str, tuple[np.ndarray, int]] = {}
+    for cell_key in sorted(set(keys)):
+        mask = np.array([k == cell_key for k in keys], dtype=bool)
+        groups[cell_key] = (sales_arr[mask].mean(axis=0), int(mask.sum()))
+    groups["__overall__"] = (sales_arr.mean(axis=0), int(len(sales_arr)))
+    return groups
+
+
 def compute_query_blends(
     target_attrs: pd.DataFrame,
     target_features: np.ndarray,
@@ -474,10 +502,66 @@ def fit_quantile_models(
     return models
 
 
+def _resolve_row_group_stats(
+    X: pd.DataFrame,
+    group_curves: dict,
+    query_attrs: pd.DataFrame,
+    row_sku_ids: pd.Series | np.ndarray | None = None,
+    season_bucket_fn=similarity.season_bucket,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Resolve per-row (group_mean_week, n_skus) aligned with X rows and week_number."""
+    if "__overall__" not in group_curves:
+        raise ValueError("group_curves must contain an '__overall__' entry")
+    if "week_number" not in X.columns:
+        raise ValueError("X must contain 'week_number' to align weekly group means")
+
+    overall_curve, overall_n = group_curves["__overall__"]
+    overall_curve = np.asarray(overall_curve, dtype=float)
+
+    sku_meta: dict[str, tuple[str, str]] = {}
+    for _, row in query_attrs.iterrows():
+        sku_key = str(row["sku_id"]).strip()
+        sku_meta[sku_key] = (
+            season_bucket_fn(float(row["launch_month"])),
+            str(row["sub_category"]).strip(),
+        )
+
+    if row_sku_ids is None:
+        if len(X) != len(query_attrs) * HORIZON:
+            raise ValueError(
+                "row_sku_ids is required when len(X) != len(query_attrs) * HORIZON"
+            )
+        sku_seq = np.repeat(_clean_sku_ids(query_attrs["sku_id"]), HORIZON)
+    else:
+        sku_seq = _clean_sku_ids(row_sku_ids)
+        if len(sku_seq) != len(X):
+            raise ValueError("row_sku_ids length must match X length")
+
+    weeks = X["week_number"].to_numpy(dtype=int)
+    group_means = np.empty(len(X), dtype=float)
+    cell_counts = np.empty(len(X), dtype=float)
+    for i, (sku_id, week_num) in enumerate(zip(sku_seq, weeks)):
+        if week_num < 1 or week_num > HORIZON:
+            raise ValueError(f"week_number must be in 1..{HORIZON}, got {week_num}")
+        cell_key = sku_meta.get(str(sku_id))
+        if cell_key is not None and cell_key in group_curves:
+            curve, n_cell = group_curves[cell_key]
+        else:
+            curve, n_cell = overall_curve, overall_n
+        group_means[i] = float(np.asarray(curve, dtype=float)[week_num - 1])
+        cell_counts[i] = float(n_cell)
+
+    return group_means, cell_counts
+
+
 def predict_quantile_bands(
     models: dict[float, GradientBoostingRegressor],
     X: pd.DataFrame,
     analogue_blend: np.ndarray | pd.Series,
+    group_curves: dict | None = None,
+    query_attrs: pd.DataFrame | None = None,
+    row_sku_ids: pd.Series | np.ndarray | None = None,
+    pool_k: float = POOL_K,
 ) -> pd.DataFrame:
     """Predict P10/P50/P90, preserving exact models[0.5] identity and non-negative ordered bands."""
     blend_arr = np.asarray(analogue_blend, dtype=float)
@@ -519,6 +603,26 @@ def predict_quantile_bands(
     p10 = np.clip(p10, 0.0, None)
     p10 = np.minimum(p10, p50)
     p90 = np.maximum(p90, p50)
+
+    if group_curves is not None:
+        if query_attrs is None:
+            raise ValueError("query_attrs is required when group_curves is provided")
+        group_means, cell_counts = _resolve_row_group_stats(
+            X,
+            group_curves,
+            query_attrs,
+            row_sku_ids=row_sku_ids,
+        )
+        k_val = float(pool_k)
+        if k_val < 0.0 or not np.isfinite(k_val):
+            raise ValueError(f"pool_k must be finite and non-negative, got {pool_k!r}")
+        denom = cell_counts + k_val
+        w = np.where(denom > 0.0, cell_counts / denom, 1.0)
+        p50 = np.clip(w * p50 + (1.0 - w) * group_means, 0.0, None)
+        p10 = np.clip(w * p10 + (1.0 - w) * group_means, 0.0, None)
+        p90 = np.clip(w * p90 + (1.0 - w) * group_means, 0.0, None)
+        p10 = np.minimum(p10, p50)
+        p90 = np.maximum(p90, p50)
 
     assert np.isfinite(p10).all() and np.isfinite(p50).all() and np.isfinite(p90).all()
     assert (p10 >= 0.0).all() and (p10 <= p50).all() and (p50 <= p90).all()
@@ -573,6 +677,7 @@ def fit_full_model(
         pool_sku_ids=pool["sku_ids"],
     )
     cat_avg = compute_category_averages(pool["attrs"], pool["sales"])
+    grp_curves = group_mean_curves(pool["attrs"], pool["sales"])
 
     X_train, y_train, _ = build_training_table(
         pool["sku_ids"],
@@ -588,6 +693,7 @@ def fit_full_model(
         "encoder": pool["encoder"],
         "conf_threshold": conf_thresh,
         "cat_avg": cat_avg,
+        "group_curves": grp_curves,
         "feature_columns": list(X_train.columns),
     }
 
@@ -634,6 +740,7 @@ def prepare_fold_datasets(
         pool_sku_ids=tr_sku_ids,
     )
     fold_cat_avg = compute_category_averages(tr_attrs, tr_sales)
+    fold_group_curves = group_mean_curves(tr_attrs, tr_sales)
 
     val_blends, val_low_conf, val_mean_dist, val_has_unseen = compute_query_blends(
         val_attrs,
@@ -668,6 +775,8 @@ def prepare_fold_datasets(
         "encoder": fold_encoder,
         "conf_threshold": fold_thresh,
         "cat_avg": fold_cat_avg,
+        "group_curves": fold_group_curves,
+        "val_attrs": val_attrs,
         "tr_blends": tr_blends,
         "val_blends": val_blends,
         "val_low_conf": val_low_conf,
@@ -690,6 +799,8 @@ def oof_predictions(
     percentile: float = CONF_PERCENTILE,
     mode: str = MODE,
     use_confidence_fallback: bool = False,
+    pool_k: float = POOL_K,
+    use_pooling: bool = USE_PARTIAL_POOLING,
 ) -> pd.DataFrame:
     """Generate leak-free SKU-grouped out-of-fold quantile predictions across CV_FOLDS."""
     _validate_final_mode(mode)
@@ -724,13 +835,17 @@ def oof_predictions(
             use_confidence_fallback=use_confidence_fallback,
         )
         fold_models = fit_quantile_models(fold_data["X_tr"], fold_data["y_tr"])
+        keys_val = fold_data["keys_val"]
         preds_val = predict_quantile_bands(
             fold_models,
             fold_data["X_val"],
             fold_data["X_val"]["analogue_blend"],
+            group_curves=fold_data["group_curves"] if use_pooling else None,
+            query_attrs=fold_data["val_attrs"],
+            row_sku_ids=keys_val["sku_id"],
+            pool_k=pool_k,
         )
 
-        keys_val = fold_data["keys_val"]
         fold_df = pd.DataFrame({
             "sku_id": keys_val["sku_id"].to_numpy(),
             "week_number": keys_val["week_number"].to_numpy(dtype=int),
