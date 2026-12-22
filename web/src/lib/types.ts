@@ -22,6 +22,8 @@ export const BUY_ROW_KEYS = [
   "p50_total",
   "ratio_used",
   "is_low_conf",
+  "pack_size",
+  "min_order",
 ] as const;
 
 export interface BuyRow {
@@ -30,6 +32,8 @@ export interface BuyRow {
   p50_total: number;
   ratio_used: number;
   is_low_conf: boolean;
+  pack_size: number;
+  min_order: number;
 }
 
 export const EXPLANATION_ROW_KEYS = [

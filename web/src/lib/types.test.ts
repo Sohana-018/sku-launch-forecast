@@ -44,6 +44,9 @@ test("submission/R4_predictions.csv header matches WeeklyRow keys", () => {
 
 test("FULL_CODE/buy.csv header matches BuyRow keys", () => {
   assertHeaderMatches("FULL_CODE/buy.csv", BUY_ROW_KEYS);
+  const header = readCsvHeader("FULL_CODE/buy.csv");
+  assert.ok(header.includes("pack_size"));
+  assert.ok(header.includes("min_order"));
 });
 
 test("FULL_CODE/explanations.csv header matches ExplanationRow keys", () => {

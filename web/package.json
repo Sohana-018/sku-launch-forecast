@@ -12,7 +12,7 @@
     "prebuild": "node scripts/copy_artifacts.mjs",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "test": "node --experimental-strip-types --test src/lib/types.test.ts src/lib/filters.test.ts src/lib/format.test.ts",
+    "test": "node --experimental-strip-types --test src/lib/types.test.ts src/lib/filters.test.ts src/lib/format.test.ts src/lib/cost.test.ts",
     "preview": "vite preview"
   },
   "dependencies": {

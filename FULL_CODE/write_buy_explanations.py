@@ -1,7 +1,7 @@
 """Write buy.csv and explanations.csv for the new SKUs from the saved artifacts (no training).
 
 buy.csv (one row per new SKU, new_skus.csv order):
-  sku_id, buy_qty, p50_total, ratio_used, is_low_conf
+  sku_id, buy_qty, p50_total, ratio_used, is_low_conf, pack_size, min_order
   p50_total  = 8-week sum of the submission P50
   ratio_used = buy_ratios.joblib low_conf_quantile if is_low_conf else global_quantile
   buy_qty    = round(ratio_used * p50_total)
@@ -304,6 +304,8 @@ def build_tables(
             "p50_total": p50_total,
             "ratio_used": ratio,
             "is_low_conf": low,
+            "pack_size": 1,
+            "min_order": 0,
         })
 
         mask = key_ids == sku
