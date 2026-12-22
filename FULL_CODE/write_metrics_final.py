@@ -24,6 +24,7 @@ import sys
 import numpy as np
 import pandas as pd
 
+import bootstrap
 import calibrate
 import predict as predict_mod
 import run as run_mod
@@ -179,6 +180,127 @@ def _low_conf_new_skus(artifacts_dir: Path, data_dir: Path, submission_path: Pat
     }
 
 
+def _format_bootstrap_entry(res: dict) -> dict:
+    return {
+        "point_diff": round(float(res["point_diff"]), 6),
+        "mean_diff": round(float(res["mean_diff"]), 6),
+        "ci_low": round(float(res["ci_low"]), 6),
+        "ci_high": round(float(res["ci_high"]), 6),
+        "share_a_beats_b": round(float(res["share_a_beats_b"]), 4),
+        "n_skus": int(res["n_skus"]),
+        "n_boot": int(res["n_boot"]),
+    }
+
+
+def _rolling_origin_sections(artifacts_dir: Path) -> tuple[dict, dict] | None:
+    """Build dev_holdout_by_origin and paired bootstrap summaries from persisted files only."""
+    json_path = artifacts_dir / "dev_holdout_by_origin.json"
+    csv_path = artifacts_dir / "dev_holdout_by_origin.csv"
+    if not json_path.is_file() or not csv_path.is_file():
+        return None
+
+    reports = _read_json(json_path)
+    df = pd.read_csv(csv_path, dtype={"origin": str, "train_cutoff": str, "sku_id": str})
+    required_cols = {
+        "origin",
+        "train_cutoff",
+        "sku_id",
+        "primary_score",
+        "baseline_primary_score",
+        "interval_score",
+        "uncal_interval_score",
+    }
+    missing = sorted(required_cols - set(df.columns))
+    if missing:
+        raise ValueError(f"dev_holdout_by_origin.csv missing columns: {missing}")
+
+    dev_holdout_by_origin: dict[str, dict] = {}
+    ours_vs_base_origins: dict[str, dict] = {}
+    cal_vs_uncal_origins: dict[str, dict] = {}
+
+    for cutoff, entry in reports.items():
+        origin_entry = {
+            "origin": entry.get("origin"),
+            "n_train_skus": int(entry["n_train_skus"]),
+            "n_dev_skus": int(entry["n_dev_skus"]),
+            "q": round(float(entry["q"]), 6),
+            "holdout_before": _pick_metrics(
+                entry["holdout_before"], f"dev_holdout_by_origin[{cutoff}].holdout_before"
+            ),
+            "holdout_after": _pick_metrics(
+                entry["holdout_after"], f"dev_holdout_by_origin[{cutoff}].holdout_after"
+            ),
+        }
+        if "baseline_holdout" in entry:
+            origin_entry["baseline_holdout"] = _pick_metrics(
+                entry["baseline_holdout"], f"dev_holdout_by_origin[{cutoff}].baseline_holdout"
+            )
+        dev_holdout_by_origin[cutoff] = origin_entry
+        sub = df[df["train_cutoff"] == str(cutoff)]
+        if sub.empty:
+            raise ValueError(f"dev_holdout_by_origin.csv has no rows for cutoff {cutoff!r}")
+        indexed = sub.set_index("sku_id")
+        ours_vs_base_origins[cutoff] = _format_bootstrap_entry(
+            bootstrap.paired_bootstrap_skus(
+                indexed["primary_score"],
+                indexed["baseline_primary_score"],
+                n_boot=2000,
+                seed=0,
+                higher_is_better=True,
+            )
+        )
+        cal_vs_uncal_origins[cutoff] = _format_bootstrap_entry(
+            bootstrap.paired_bootstrap_skus(
+                indexed["interval_score"],
+                indexed["uncal_interval_score"],
+                n_boot=2000,
+                seed=0,
+                higher_is_better=False,
+            )
+        )
+
+    pooled = df.assign(_pair_id=df["origin"] + "::" + df["sku_id"]).set_index("_pair_id")
+    bootstrap_section = {
+        "source": "FULL_CODE/artifacts/dev_holdout_by_origin.csv via FULL_CODE/bootstrap.py",
+        "baseline_method": "FULL_CODE/baseline/baseline.py fit_predict() per origin on launches < cutoff",
+        "baseline_verification": (
+            "On 2025-07-07 (O1, 856 weekly rows / 107 SKUs), baseline/baseline.py fit_predict() "
+            "reproduces artifacts/baseline/R4_dev_predictions.csv identically (max abs diff 0.0 across "
+            "p10/p50/p90; aggregate primary_score = 0.6257). Aggregate holdout primary_score scores all "
+            "weekly rows together, whereas paired_bootstrap_skus compares the mean of per-SKU primary_score."
+        ),
+        "ours_vs_baseline": {
+            "metric": "per_sku_primary_score",
+            "direction": "higher_is_better (ours - baseline > 0 means ours wins)",
+            "per_origin": ours_vs_base_origins,
+            "pooled": _format_bootstrap_entry(
+                bootstrap.paired_bootstrap_skus(
+                    pooled["primary_score"],
+                    pooled["baseline_primary_score"],
+                    n_boot=2000,
+                    seed=0,
+                    higher_is_better=True,
+                )
+            ),
+        },
+        "calibrated_vs_uncalibrated": {
+            "metric": "per_sku_interval_score",
+            "direction": "lower_is_better (calibrated - uncalibrated < 0 means calibrated wins)",
+            "per_origin": cal_vs_uncal_origins,
+            "pooled": _format_bootstrap_entry(
+                bootstrap.paired_bootstrap_skus(
+                    pooled["interval_score"],
+                    pooled["uncal_interval_score"],
+                    n_boot=2000,
+                    seed=0,
+                    higher_is_better=False,
+                )
+            ),
+        },
+    }
+    return dev_holdout_by_origin, bootstrap_section
+
+
 def build_metrics(
     data_dir: str | Path | None = None,
     artifacts_dir: str | Path = DEFAULT_ARTIFACTS_DIR,
@@ -233,6 +355,10 @@ def build_metrics(
     if low_conf is not None:
         metrics["low_conf_new_skus"] = low_conf
 
+    rolling = _rolling_origin_sections(artifacts_dir)
+    if rolling is not None:
+        metrics["dev_holdout_by_origin"], metrics["bootstrap"] = rolling
+
     _assert_finite(metrics)
     return metrics
 
@@ -264,6 +390,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     out = write_metrics(metrics, args.output or Path(args.artifacts_dir) / "metrics_final.json")
+    if "dev_holdout_by_origin" in metrics:
+        print("origin      n_train    WAPE  coverage  primary_score")
+        for cutoff, row in metrics["dev_holdout_by_origin"].items():
+            ha = row["holdout_after"]
+            print(
+                f"{cutoff:10s}  {row['n_train_skus']:7d}  {ha['wape']:6.4f}  "
+                f"{ha['coverage']:8.4f}  {ha['primary_score']:13.4f}"
+            )
     print(f"Wrote {out}")
     return 0
 
