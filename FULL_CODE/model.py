@@ -569,6 +569,8 @@ def fit_quantile_models(
     y: pd.Series | np.ndarray,
     sample_weight: pd.Series | np.ndarray | None = None,
     target_transform: str | None = None,
+    max_depth: int | None = None,
+    n_estimators: int | None = None,
 ) -> dict[float | str, object]:
     """Fit the three quantile GBDT regressors (P10, P50, P90) using config.GBDT_PARAMS."""
     y_arr = np.asarray(y, dtype=float)
@@ -587,6 +589,10 @@ def fit_quantile_models(
 
     y_fit = np.log1p(np.clip(y_arr, 0.0, None)) if transform == "log1p" else y_arr
     params = dict(GBDT_PARAMS)
+    if max_depth is not None:
+        params["max_depth"] = int(max_depth)
+    if n_estimators is not None:
+        params["n_estimators"] = int(n_estimators)
     models: dict[float | str, object] = {}
     for alpha in QUANTILES:
         reg = GradientBoostingRegressor(loss="quantile", alpha=alpha, **params)
@@ -766,6 +772,8 @@ def fit_full_model(
     target_transform: str | None = None,
     volume_weighted: bool | None = None,
     use_holidays: bool | None = None,
+    max_depth: int | None = None,
+    n_estimators: int | None = None,
 ) -> dict:
     """Fit full-history analogue pool, confidence threshold, category averages, and GBDT quantiles."""
     _validate_final_mode(mode)
@@ -814,6 +822,8 @@ def fit_full_model(
         y_train,
         sample_weight=sample_weight,
         target_transform=target_transform,
+        max_depth=max_depth,
+        n_estimators=n_estimators,
     )
     return {
         "models": models,
@@ -945,6 +955,8 @@ def oof_predictions(
     cv_strategy: str | None = None,
     n_clusters: int | None = None,
     use_holidays: bool | None = None,
+    max_depth: int | None = None,
+    n_estimators: int | None = None,
 ) -> pd.DataFrame:
     """Generate leak-free SKU-grouped or cluster-grouped OOF quantile predictions."""
     _validate_final_mode(mode)
@@ -1014,6 +1026,8 @@ def oof_predictions(
             fold_data["y_tr"],
             sample_weight=fold_weights,
             target_transform=target_transform,
+            max_depth=max_depth,
+            n_estimators=n_estimators,
         )
         keys_val = fold_data["keys_val"]
         preds_val = predict_quantile_bands(

@@ -215,6 +215,8 @@ def run_dev_holdout(
     volume_weighted: bool | None = None,
     cv_strategy: str | None = None,
     use_holidays: bool | None = None,
+    max_depth: int | None = None,
+    n_estimators: int | None = None,
 ) -> dict:
     """Honest before/after comparison on a future launch cohort the model never saw.
 
@@ -283,6 +285,8 @@ def run_dev_holdout(
         volume_weighted=volume_weighted,
         cv_strategy=cv_strategy,
         use_holidays=use_hol,
+        max_depth=max_depth,
+        n_estimators=n_estimators,
     )
     bundle = model_mod.fit_full_model(
         train_attrs,
@@ -294,6 +298,8 @@ def run_dev_holdout(
         target_transform=target_transform,
         volume_weighted=volume_weighted,
         use_holidays=use_hol,
+        max_depth=max_depth,
+        n_estimators=n_estimators,
     )
     q = calibrate.fit_offset(oof_dev, target_coverage=target_coverage)
 

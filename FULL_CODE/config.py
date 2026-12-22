@@ -69,6 +69,8 @@ GBDT_PARAMS = {
     "min_samples_leaf": 8,
     "random_state": SEED,
 }
+DEPTH_SWEEP = (2, 3, 4, 6)
+TREE_COUNT_BY_DEPTH = {2: 120, 3: 200, 4: 300, 6: 300}
 QUANTILES = (0.1, 0.5, 0.9)
 CV_FOLDS = 8
 TOP_N_DRIVERS = 5
