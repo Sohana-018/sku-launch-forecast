@@ -84,12 +84,14 @@ test("buildBuyPlanCsv preserves base columns and appends override + cost columns
     cost_at_recommended: 11000,
     note: "pack adjusted",
   };
-  const csv = buildBuyPlanCsv([SAMPLE_ROW], new Map([[SAMPLE_ROW.sku_id, ov]]), 200, 80);
+  const csv = buildBuyPlanCsv([SAMPLE_ROW], new Map([[SAMPLE_ROW.sku_id, ov]]), 200, 80, {
+    "SKU-TEST-1": { decision: "override", note: "pack adjusted", at: "2026-12-22T10:00:00Z" },
+  });
   const lines = csv.trim().split("\n");
   assert.equal(lines.length, 2);
   assert.equal(
     lines[0],
-    "sku_id,buy_qty,p50_total,ratio_used,is_low_conf,planner_buy_qty,ordered_qty,pack_size,min_order,cost_at_planner_qty,cost_at_recommended",
+    "sku_id,buy_qty,p50_total,ratio_used,is_low_conf,planner_buy_qty,ordered_qty,pack_size,min_order,cost_at_planner_qty,cost_at_recommended,decision,note",
   );
   const cols = lines[1].split(",");
   assert.equal(cols[0], "SKU-TEST-1");
@@ -99,4 +101,6 @@ test("buildBuyPlanCsv preserves base columns and appends override + cost columns
   assert.equal(cols[8], "200");
   assert.ok(Number(cols[9]) > 0);
   assert.ok(Number(cols[10]) > 0);
+  assert.equal(cols[11], "override");
+  assert.equal(cols[12], "pack adjusted");
 });

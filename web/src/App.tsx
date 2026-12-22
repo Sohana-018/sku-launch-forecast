@@ -2,6 +2,7 @@ import { useMemo, type ReactNode } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 import Sidebar from "./components/Sidebar";
 import { useArtifacts } from "./lib/ArtifactsContext";
+import { useDecisions } from "./lib/decisions";
 import { buildProductRows, FiltersProvider, useFilters } from "./lib/filters";
 import Accuracy from "./routes/Accuracy";
 import BuyPlan from "./routes/BuyPlan";
@@ -111,14 +112,20 @@ function AppShell() {
 
 export default function App() {
   const { data } = useArtifacts();
+  const [decisions] = useDecisions();
 
   const allRows = useMemo(
     () => (data ? buildProductRows(data.products, data.summary, data.buy) : []),
     [data],
   );
 
+  const reviewedSkuIds = useMemo<ReadonlySet<string>>(
+    () => new Set(Object.keys(decisions)),
+    [decisions],
+  );
+
   return (
-    <FiltersProvider rows={allRows}>
+    <FiltersProvider rows={allRows} reviewedSkuIds={reviewedSkuIds}>
       <AppShell />
     </FiltersProvider>
   );

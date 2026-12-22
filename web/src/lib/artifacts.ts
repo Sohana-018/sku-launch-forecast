@@ -112,6 +112,8 @@ export async function loadLeastConfidentRows(): Promise<LeastConfidentRow[]> {
     p50_total: toFiniteNumber(r.p50_total, fileName, "p50_total"),
     is_low_conf: toBoolean(r.is_low_conf, fileName, "is_low_conf"),
     reason: String(r.reason ?? ""),
+    reason_1: String(r.reason_1 ?? ""),
+    reason_2: String(r.reason_2 ?? ""),
   }));
 }
 

@@ -2,8 +2,7 @@ import { createContext, createElement, useCallback, useContext, useMemo, type Re
 import { useSearchParams } from "react-router-dom";
 import type { BuyRow, ProductRow, SummaryRow } from "./types.ts";
 
-// TODO(change-12): add "reviewed" once the localStorage decisions store arrives in change 12.
-export type ShowFilter = "all" | "needs_closer_look";
+export type ShowFilter = "all" | "needs_closer_look" | "reviewed";
 
 export interface FilterValues {
   category: string;
@@ -64,6 +63,9 @@ function parseWeight(raw: string | null, fallback: number): number {
 function parseShow(raw: string | null): ShowFilter {
   if (raw === "needs_closer_look" || raw === "needs-closer-look") {
     return "needs_closer_look";
+  }
+  if (raw === "reviewed") {
+    return "reviewed";
   }
   return "all";
 }
@@ -150,9 +152,12 @@ export function buildProductRows(
   });
 }
 
+const EMPTY_REVIEWED_SET: ReadonlySet<string> = new Set();
+
 export function filterProductRows(
   rows: readonly ProductSummaryRow[],
   filters: FilterValues,
+  reviewedSkuIds: ReadonlySet<string> = EMPTY_REVIEWED_SET,
 ): {
   filteredRows: ProductSummaryRow[];
   categories: string[];
@@ -171,6 +176,9 @@ export function filterProductRows(
       return false;
     }
     if (filters.show === "needs_closer_look" && !row.is_low_conf) {
+      return false;
+    }
+    if (filters.show === "reviewed" && !reviewedSkuIds.has(row.sku_id)) {
       return false;
     }
     if (q) {
@@ -205,9 +213,11 @@ const FiltersContext = createContext<FiltersContextValue | undefined>(undefined)
 
 export function FiltersProvider({
   rows,
+  reviewedSkuIds = EMPTY_REVIEWED_SET,
   children,
 }: {
   rows: readonly ProductSummaryRow[];
+  reviewedSkuIds?: ReadonlySet<string>;
   children: ReactNode;
 }) {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -259,7 +269,10 @@ export function FiltersProvider({
   }, [setSearchParams]);
 
   // Single memoized filter pass + counts shared with all routes and sidebar controls.
-  const derived = useMemo(() => filterProductRows(rows, filters), [rows, filters]);
+  const derived = useMemo(
+    () => filterProductRows(rows, filters, reviewedSkuIds),
+    [rows, filters, reviewedSkuIds],
+  );
 
   const value = useMemo<FiltersContextValue>(
     () => ({

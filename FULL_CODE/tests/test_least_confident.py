@@ -95,6 +95,10 @@ def test_writes_ten_rows_with_columns_and_two_strongest_signals(stubbed_scores, 
     assert reasons["SKU-01"] == "Forecast range is wide for its size; colour Lilac never seen before."
     assert reasons["SKU-02"] == "Material Velvet never seen before; similar past launches sold very different amounts."
     assert all(r.count(";") == 1 for r in written["reason"])
+    assert written.loc[0, "reason_1"] == "Closest past launch is far from this product."
+    assert written.loc[0, "reason_2"] == "Similar past launches sold very different amounts."
+    assert written.loc[1, "reason_1"] == "Forecast range is wide for its size."
+    assert written.loc[1, "reason_2"] == "Colour Lilac never seen before."
 
 
 def test_reports_flag_score_disagreement(stubbed_scores):
