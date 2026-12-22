@@ -27,6 +27,7 @@ from config import (
     MODE,
     TARGET_COVERAGE,
     TRAIN_CUTOFF,
+    TRAIN_CUTOFFS,
 )
 import data as data_mod
 import model as model_mod
@@ -205,26 +206,52 @@ def run_dev_holdout(
     mode: str = MODE,
     use_confidence_fallback: bool = False,
     dev_preds_path: str | Path | None = None,
+    cohort_start: str | None = None,
+    cohort_end: str | None = None,
+    details_out: list[pd.DataFrame] | None = None,
 ) -> dict:
-    """Honest before/after comparison on dev_truth SKUs the model never saw.
+    """Honest before/after comparison on a future launch cohort the model never saw.
 
-    Trains on eligible SKUs launched before ``train_cutoff`` and not in dev_truth, fits q on
-    their OOF rows, predicts the dev SKUs and scores uncalibrated vs calibrated bands. It is a
-    diagnostic only: it never touches the submission artifacts.
+    Trains on eligible SKUs launched before ``train_cutoff`` (and not in the cohort), fits q
+    on their OOF rows, predicts the target cohort and scores uncalibrated vs calibrated bands.
+    It is a diagnostic only: it never touches the submission artifacts.
     """
     _validate_final_mode(mode)
-    truth_path = Path(dev_truth_path) if dev_truth_path is not None else paths["data_dir"] / "dev_truth.csv"
-    dev_actuals = _national_dev_actuals(truth_path)
-    dev_ids = set(dev_actuals["sku_id"].unique())
+    cutoff = pd.Timestamp(train_cutoff)
+    launch = pd.to_datetime(raw_history_attrs["launch_date"], errors="coerce")
+    if launch.isna().any():
+        raise ValueError("sku_attributes_history.csv has unparseable launch_date values")
+
+    if cohort_start is None and cohort_end is None:
+        truth_path = Path(dev_truth_path) if dev_truth_path is not None else paths["data_dir"] / "dev_truth.csv"
+        dev_actuals = _national_dev_actuals(truth_path)
+        dev_ids = set(dev_actuals["sku_id"].unique())
+        dev_truth_scope = _repo_relative(truth_path)
+    else:
+        start_ts = pd.Timestamp(cohort_start) if cohort_start is not None else cutoff
+        cohort_mask = launch >= start_ts
+        if cohort_end is not None:
+            cohort_mask = cohort_mask & (launch < pd.Timestamp(cohort_end))
+        dev_ids = set(raw_history_attrs.loc[cohort_mask.to_numpy(), "sku_id"].astype(str).str.strip())
+        if not dev_ids:
+            raise ValueError(f"No SKUs found for rolling cohort {cohort_start}..{cohort_end}")
+        cohort_curves = eligible_curves[
+            eligible_curves["sku_id"].astype(str).str.strip().isin(dev_ids)
+        ].copy()
+        dev_actuals = (
+            cohort_curves[["sku_id", "week_number", "national_units"]]
+            .rename(columns={"national_units": "actual_units"})
+            .reset_index(drop=True)
+        )
+        missing_curves = sorted(dev_ids - set(dev_actuals["sku_id"].unique()))
+        if missing_curves:
+            raise ValueError(f"Rolling cohort SKUs missing complete curves: {missing_curves[:5]}")
+        dev_truth_scope = f"cohort:{cohort_start or str(cutoff.date())}..{cohort_end or 'onward'}"
 
     missing_attrs = sorted(dev_ids - set(raw_history_attrs["sku_id"]))
     if missing_attrs:
         raise ValueError(f"dev_truth SKUs missing from sku_attributes_history.csv: {missing_attrs[:5]}")
 
-    cutoff = pd.Timestamp(train_cutoff)
-    launch = pd.to_datetime(raw_history_attrs["launch_date"], errors="coerce")
-    if launch.isna().any():
-        raise ValueError("sku_attributes_history.csv has unparseable launch_date values")
     known_before = raw_history_attrs[
         (launch < cutoff).to_numpy() & ~raw_history_attrs["sku_id"].isin(dev_ids).to_numpy()
     ]
@@ -282,6 +309,10 @@ def run_dev_holdout(
     )
     if holdout_df["actual_units"].isna().any():
         raise ValueError("dev holdout predictions could not be matched to dev_truth actuals")
+    if details_out is not None:
+        details_out.append(
+            details.merge(dev_actuals, on=["sku_id", "week_number"], how="left", validate="one_to_one")
+        )
 
     report = calibrate.calibration_report(
         oof_dev,
@@ -302,7 +333,7 @@ def run_dev_holdout(
     return {
         "scope": "dev_holdout_trained_before_cutoff",
         "train_cutoff": str(cutoff.date()),
-        "dev_truth_path": _repo_relative(truth_path),
+        "dev_truth_path": dev_truth_scope,
         "n_train_skus": int(train_attrs["sku_id"].nunique()),
         "n_dev_skus": int(len(dev_ids)),
         "q": report["q"],
@@ -322,6 +353,201 @@ def run_dev_holdout(
 def save_dev_holdout_report(report: dict, output_path: str | Path) -> Path:
     """Serialize the dev holdout comparison to strict JSON."""
     out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    return out
+
+
+def _per_sku_origin_rows(
+    origin_label: str,
+    cutoff: str,
+    weekly_df: pd.DataFrame,
+    raw_history_attrs: pd.DataFrame,
+    baseline_curves: pd.DataFrame,
+    target_coverage: float,
+) -> list[dict]:
+    """Build per-SKU rows (calibrated, uncalibrated, baseline, scores) for one origin."""
+    from baseline import baseline as baseline_mod
+
+    launch = pd.to_datetime(raw_history_attrs["launch_date"], errors="coerce")
+    cutoff_ts = pd.Timestamp(cutoff)
+    dev_ids = set(weekly_df["sku_id"].astype(str).str.strip().unique())
+    train_base_attrs = raw_history_attrs[
+        (launch < cutoff_ts).to_numpy() & ~raw_history_attrs["sku_id"].isin(dev_ids).to_numpy()
+    ].copy()
+    train_base_curves = baseline_curves[
+        baseline_curves["sku_id"].isin(set(train_base_attrs["sku_id"]))
+    ].copy()
+    target_base_attrs = raw_history_attrs[raw_history_attrs["sku_id"].isin(dev_ids)].copy()
+    base_pred = baseline_mod.fit_predict(train_base_attrs, train_base_curves, target_base_attrs)
+
+    launch_map = (
+        raw_history_attrs.drop_duplicates("sku_id")
+        .set_index("sku_id")["launch_date"]
+        .astype(str)
+        .to_dict()
+    )
+    rows: list[dict] = []
+    for sku_id, sku_w in weekly_df.sort_values(["sku_id", "week_number"]).groupby("sku_id", sort=True):
+        sku_b = base_pred[base_pred["sku_id"] == sku_id].sort_values("week_number")
+        sku_b = sku_b.merge(
+            sku_w[["week_number", "actual_units"]],
+            on="week_number",
+            how="left",
+            validate="one_to_one",
+        )
+        cal_df = pd.DataFrame(
+            {
+                "p10": sku_w["p10"].to_numpy(dtype=float),
+                "p50": sku_w["p50"].to_numpy(dtype=float),
+                "p90": sku_w["p90"].to_numpy(dtype=float),
+                "actual_units": sku_w["actual_units"].to_numpy(dtype=float),
+            }
+        )
+        base_df = pd.DataFrame(
+            {
+                "p10": sku_b["p10"].to_numpy(dtype=float),
+                "p50": sku_b["p50"].to_numpy(dtype=float),
+                "p90": sku_b["p90"].to_numpy(dtype=float),
+                "actual_units": sku_b["actual_units"].to_numpy(dtype=float),
+            }
+        )
+        cal_metrics = calibrate.interval_metrics(cal_df, target_coverage=target_coverage, alpha=ALPHA)
+        base_metrics = calibrate.interval_metrics(base_df, target_coverage=target_coverage, alpha=ALPHA)
+
+        y = sku_w["actual_units"].to_numpy(dtype=float)
+        cal_is = float(
+            np.mean(
+                calibrate._interval_score_array(
+                    sku_w["p10"].to_numpy(dtype=float),
+                    sku_w["p90"].to_numpy(dtype=float),
+                    y,
+                    alpha=ALPHA,
+                )
+            )
+        )
+        uncal_is = float(
+            np.mean(
+                calibrate._interval_score_array(
+                    sku_w["uncalibrated_p10"].to_numpy(dtype=float),
+                    sku_w["uncalibrated_p90"].to_numpy(dtype=float),
+                    y,
+                    alpha=ALPHA,
+                )
+            )
+        )
+        rows.append(
+            {
+                "origin": origin_label,
+                "train_cutoff": str(cutoff),
+                "sku_id": str(sku_id),
+                "launch_date": launch_map.get(str(sku_id), ""),
+                "p10": float(sku_w["p10"].sum()),
+                "p50": float(sku_w["p50"].sum()),
+                "p90": float(sku_w["p90"].sum()),
+                "uncal_p10": float(sku_w["uncalibrated_p10"].sum()),
+                "uncal_p50": float(sku_w["uncalibrated_p50"].sum()),
+                "uncal_p90": float(sku_w["uncalibrated_p90"].sum()),
+                "actual": float(y.sum()),
+                "primary_score": float(cal_metrics["primary_score"]),
+                "interval_score": cal_is,
+                "uncal_interval_score": uncal_is,
+                "baseline_p10": float(sku_b["p10"].sum()),
+                "baseline_p50": float(sku_b["p50"].sum()),
+                "baseline_p90": float(sku_b["p90"].sum()),
+                "baseline_primary_score": float(base_metrics["primary_score"]),
+            }
+        )
+    return rows
+
+
+def run_rolling_origins(
+    paths: dict[str, Path],
+    raw_history_attrs: pd.DataFrame,
+    eligible_attrs: pd.DataFrame,
+    eligible_curves: pd.DataFrame,
+    cutoffs: tuple[str, ...] | list[str] = TRAIN_CUTOFFS,
+    output_dir: str | Path | None = None,
+    **kwargs,
+) -> dict[str, dict]:
+    """Evaluate all rolling origins on disjoint future cohorts and persist per-SKU predictions."""
+    from baseline import baseline as baseline_mod
+
+    sales_df = pd.read_csv(paths["weekly_sales_history"])
+    base_curves = baseline_mod.launch_curves(raw_history_attrs, sales_df)
+    target_cov = float(kwargs.get("target_coverage", TARGET_COVERAGE))
+
+    call_kwargs = dict(kwargs)
+    call_kwargs.pop("train_cutoff", None)
+    call_kwargs.pop("cohort_start", None)
+    call_kwargs.pop("cohort_end", None)
+    call_kwargs.pop("details_out", None)
+
+    reports: dict[str, dict] = {}
+    json_payload: dict[str, dict] = {}
+    csv_rows: list[dict] = []
+
+    cutoff_list = [str(c) for c in cutoffs]
+    has_dev_truth = (paths["data_dir"] / "dev_truth.csv").is_file() or (
+        call_kwargs.get("dev_truth_path") is not None
+    )
+
+    for idx, cutoff in enumerate(cutoff_list):
+        origin_label = f"O{idx + 1}"
+        next_cutoff = cutoff_list[idx + 1] if idx + 1 < len(cutoff_list) else None
+        weekly_capture: list[pd.DataFrame] = []
+        if idx == 0 and has_dev_truth:
+            report = run_dev_holdout(
+                paths,
+                raw_history_attrs,
+                eligible_attrs,
+                eligible_curves,
+                train_cutoff=cutoff,
+                details_out=weekly_capture,
+                **call_kwargs,
+            )
+            c_start, c_end = cutoff, next_cutoff
+        else:
+            report = run_dev_holdout(
+                paths,
+                raw_history_attrs,
+                eligible_attrs,
+                eligible_curves,
+                train_cutoff=cutoff,
+                cohort_start=cutoff,
+                cohort_end=next_cutoff,
+                details_out=weekly_capture,
+                **call_kwargs,
+            )
+            c_start, c_end = cutoff, next_cutoff
+
+        reports[cutoff] = report
+        json_payload[cutoff] = {
+            **report,
+            "origin": origin_label,
+            "cohort_start": c_start,
+            "cohort_end": c_end,
+        }
+        csv_rows.extend(
+            _per_sku_origin_rows(
+                origin_label=origin_label,
+                cutoff=cutoff,
+                weekly_df=weekly_capture[0],
+                raw_history_attrs=raw_history_attrs,
+                baseline_curves=base_curves,
+                target_coverage=target_cov,
+            )
+        )
+
+    out_dir = Path(output_dir) if output_dir is not None else Path(__file__).resolve().parent / "artifacts"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(csv_rows).to_csv(
+        out_dir / "dev_holdout_by_origin.csv", index=False, lineterminator="\n"
+    )
+    (out_dir / "dev_holdout_by_origin.json").write_text(
+        json.dumps(json_payload, indent=2, allow_nan=False) + "\n", encoding="utf-8"
+    )
+    return reports
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     return out
@@ -871,6 +1097,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Skip the dev holdout, its predictions CSV and metrics_final.json (faster).",
     )
     parser.add_argument(
+        "--rolling-origins",
+        action="store_true",
+        help="Run all four rolling-origin holdouts, persist dev_holdout_by_origin.* and update metrics_final.json.",
+    )
+    parser.add_argument(
         "--from-artifacts",
         action="store_true",
         help=(
@@ -956,6 +1187,40 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print(f"Wrote {out_manifest} ({len(manifest)} files)")
         return 0
+
+    if args.rolling_origins:
+        try:
+            _validate_final_mode(selected_mode)
+            paths = resolve_data_paths(args.data_dir)
+            if not args.no_verify_inputs:
+                data_mod.verify_inputs(paths["data_dir"], Path(args.manifest), require_all=True)
+            raw_history_attrs = load_raw_history_attrs(paths["sku_attributes_history"])
+            eligible_curves, eligible_attrs = data_mod.build_training_table(
+                attrs_path=paths["sku_attributes_history"],
+                sales_path=paths["weekly_sales_history"],
+                calendar_path=paths["holiday_calendar"],
+                verbose=args.verbose,
+            )
+            artifacts_dir = Path(args.calibration_out).parent
+            run_rolling_origins(
+                paths,
+                raw_history_attrs,
+                eligible_attrs,
+                eligible_curves,
+                cutoffs=TRAIN_CUTOFFS,
+                output_dir=artifacts_dir,
+                mode=selected_mode,
+                use_confidence_fallback=args.confidence_fallback,
+            )
+            import write_metrics_final
+
+            metrics_argv = ["--artifacts-dir", str(artifacts_dir), "--submission", str(args.output)]
+            if args.data_dir is not None:
+                metrics_argv += ["--data-dir", str(args.data_dir)]
+            return write_metrics_final.main(metrics_argv)
+        except (FileNotFoundError, ValueError, RuntimeError) as exc:
+            print(f"ERROR: --rolling-origins failed: {exc}", file=sys.stderr)
+            return 1
 
     if args.from_artifacts:
         try:

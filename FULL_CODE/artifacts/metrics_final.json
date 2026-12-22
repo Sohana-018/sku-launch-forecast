@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-17T18:03:36+00:00",
+  "generated_at": "2026-12-22T05:53:18+00:00",
   "generated_by": "FULL_CODE/write_metrics_final.py",
   "run_ids": {
     "dev_holdout": "b6a6043d-252a-474a-99c1-4da81c96ac4a",
@@ -125,5 +125,193 @@
     "n_low_conf": 33,
     "n_new_skus": 150,
     "source": "artifacts/model_bundle.joblib re-inference, verified equal to submission/R4_predictions.csv"
+  },
+  "dev_holdout_by_origin": {
+    "2025-07-07": {
+      "origin": "O1",
+      "n_train_skus": 712,
+      "n_dev_skus": 107,
+      "q": 0.047758,
+      "holdout_before": {
+        "wape": 0.4104,
+        "coverage": 0.7593,
+        "coverage_error": -0.0407,
+        "scaled_interval_score": 2.0216,
+        "primary_score": 0.6652
+      },
+      "holdout_after": {
+        "wape": 0.4104,
+        "coverage": 0.7886,
+        "coverage_error": -0.0114,
+        "scaled_interval_score": 2.0124,
+        "primary_score": 0.6747
+      }
+    },
+    "2025-10-06": {
+      "origin": "O2",
+      "n_train_skus": 819,
+      "n_dev_skus": 97,
+      "q": 0.050141,
+      "holdout_before": {
+        "wape": 0.4294,
+        "coverage": 0.7732,
+        "coverage_error": -0.0268,
+        "scaled_interval_score": 2.2237,
+        "primary_score": 0.6506
+      },
+      "holdout_after": {
+        "wape": 0.4294,
+        "coverage": 0.8054,
+        "coverage_error": 0.0054,
+        "scaled_interval_score": 2.2058,
+        "primary_score": 0.658
+      }
+    },
+    "2026-01-05": {
+      "origin": "O3",
+      "n_train_skus": 916,
+      "n_dev_skus": 91,
+      "q": 0.047891,
+      "holdout_before": {
+        "wape": 0.4275,
+        "coverage": 0.7376,
+        "coverage_error": -0.0624,
+        "scaled_interval_score": 2.0949,
+        "primary_score": 0.6454
+      },
+      "holdout_after": {
+        "wape": 0.4275,
+        "coverage": 0.7679,
+        "coverage_error": -0.0321,
+        "scaled_interval_score": 2.0855,
+        "primary_score": 0.6552
+      }
+    },
+    "2026-04-06": {
+      "origin": "O4",
+      "n_train_skus": 1007,
+      "n_dev_skus": 43,
+      "q": 0.047544,
+      "holdout_before": {
+        "wape": 0.4203,
+        "coverage": 0.7587,
+        "coverage_error": -0.0413,
+        "scaled_interval_score": 2.0152,
+        "primary_score": 0.6594
+      },
+      "holdout_after": {
+        "wape": 0.4203,
+        "coverage": 0.7994,
+        "coverage_error": -0.0006,
+        "scaled_interval_score": 2.0092,
+        "primary_score": 0.6723
+      }
+    }
+  },
+  "bootstrap": {
+    "source": "FULL_CODE/artifacts/dev_holdout_by_origin.csv via FULL_CODE/bootstrap.py",
+    "baseline_method": "FULL_CODE/baseline/baseline.py fit_predict() per origin on launches < cutoff",
+    "ours_vs_baseline": {
+      "metric": "per_sku_primary_score",
+      "direction": "higher_is_better (ours - baseline > 0 means ours wins)",
+      "per_origin": {
+        "2025-07-07": {
+          "point_diff": 0.020337,
+          "mean_diff": 0.020109,
+          "ci_low": -0.003157,
+          "ci_high": 0.043306,
+          "share_a_beats_b": 0.957,
+          "n_skus": 107,
+          "n_boot": 2000
+        },
+        "2025-10-06": {
+          "point_diff": 0.064821,
+          "mean_diff": 0.064644,
+          "ci_low": 0.034328,
+          "ci_high": 0.094204,
+          "share_a_beats_b": 1.0,
+          "n_skus": 97,
+          "n_boot": 2000
+        },
+        "2026-01-05": {
+          "point_diff": 0.000967,
+          "mean_diff": 0.000915,
+          "ci_low": -0.025074,
+          "ci_high": 0.026613,
+          "share_a_beats_b": 0.5245,
+          "n_skus": 91,
+          "n_boot": 2000
+        },
+        "2026-04-06": {
+          "point_diff": 0.050116,
+          "mean_diff": 0.050566,
+          "ci_low": 0.003731,
+          "ci_high": 0.099416,
+          "share_a_beats_b": 0.984,
+          "n_skus": 43,
+          "n_boot": 2000
+        }
+      },
+      "pooled": {
+        "point_diff": 0.031677,
+        "mean_diff": 0.031916,
+        "ci_low": 0.016556,
+        "ci_high": 0.047118,
+        "share_a_beats_b": 1.0,
+        "n_skus": 338,
+        "n_boot": 2000
+      }
+    },
+    "calibrated_vs_uncalibrated": {
+      "metric": "per_sku_interval_score",
+      "direction": "lower_is_better (calibrated - uncalibrated < 0 means calibrated wins)",
+      "per_origin": {
+        "2025-07-07": {
+          "point_diff": -3.084682,
+          "mean_diff": -3.026406,
+          "ci_low": -13.863951,
+          "ci_high": 6.089895,
+          "share_a_beats_b": 0.7045,
+          "n_skus": 107,
+          "n_boot": 2000
+        },
+        "2025-10-06": {
+          "point_diff": -6.351086,
+          "mean_diff": -6.399911,
+          "ci_low": -18.973907,
+          "ci_high": 5.28011,
+          "share_a_beats_b": 0.8225,
+          "n_skus": 97,
+          "n_boot": 2000
+        },
+        "2026-01-05": {
+          "point_diff": -3.201604,
+          "mean_diff": -3.166,
+          "ci_low": -12.172095,
+          "ci_high": 5.610098,
+          "share_a_beats_b": 0.755,
+          "n_skus": 91,
+          "n_boot": 2000
+        },
+        "2026-04-06": {
+          "point_diff": -1.95007,
+          "mean_diff": -2.121301,
+          "ci_low": -13.520135,
+          "ci_high": 9.249983,
+          "share_a_beats_b": 0.646,
+          "n_skus": 43,
+          "n_boot": 2000
+        }
+      },
+      "pooled": {
+        "point_diff": -3.909217,
+        "mean_diff": -3.94274,
+        "ci_low": -9.425132,
+        "ci_high": 1.276243,
+        "share_a_beats_b": 0.9275,
+        "n_skus": 338,
+        "n_boot": 2000
+      }
+    }
   }
 }
