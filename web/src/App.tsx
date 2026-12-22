@@ -97,7 +97,14 @@ function AppShell() {
                 </ArtifactsReady>
               }
             />
-            <Route path="/new" element={<NewProduct />} />
+            <Route
+              path="/new"
+              element={
+                <ArtifactsReady>
+                  <NewProduct />
+                </ArtifactsReady>
+              }
+            />
             <Route
               path="/holidays"
               element={

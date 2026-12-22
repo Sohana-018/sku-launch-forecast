@@ -142,6 +142,10 @@ export async function loadProducts(): Promise<ProductRow[]> {
     sub_category: String(r.sub_category ?? ""),
     launch_date: String(r.launch_date ?? ""),
     unit_price: toFiniteNumber(r.unit_price, fileName, "unit_price"),
+    colour: String(r.colour ?? "").trim(),
+    material: String(r.material ?? "").trim(),
+    price_band: String(r.price_band ?? "").trim(),
+    marketing_spend_flag: toFiniteNumber(r.marketing_spend_flag, fileName, "marketing_spend_flag"),
   }));
 }
 

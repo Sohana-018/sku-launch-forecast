@@ -1,7 +1,7 @@
 """Write FULL_CODE/artifacts/products.csv from new_skus.csv (same source app.py uses).
 
 Columns (exact):
-  sku_id, sku_name, category, sub_category, launch_date, unit_price
+  sku_id, sku_name, category, sub_category, launch_date, unit_price, colour, material, price_band, marketing_spend_flag
 
 Usage (from FULL_CODE/):
   python write_products.py
@@ -23,7 +23,18 @@ if str(CODE_DIR) not in sys.path:
 import data as data_mod  # noqa: E402
 
 DEFAULT_OUTPUT_PATH = CODE_DIR / "artifacts" / "products.csv"
-COLUMNS = ("sku_id", "sku_name", "category", "sub_category", "launch_date", "unit_price")
+COLUMNS = (
+    "sku_id",
+    "sku_name",
+    "category",
+    "sub_category",
+    "launch_date",
+    "unit_price",
+    "colour",
+    "material",
+    "price_band",
+    "marketing_spend_flag",
+)
 
 
 def build_products_table(new_skus_path: Path) -> pd.DataFrame:
@@ -35,7 +46,20 @@ def build_products_table(new_skus_path: Path) -> pd.DataFrame:
     if "price_inr" not in cleaned.columns and "price_inr" not in raw.columns:
         raise KeyError("new_skus.csv does not contain required column 'price_inr'")
 
-    extra_cols = [c for c in ("sku_id", "sku_name", "launch_date", "price_inr") if c in raw.columns]
+    extra_cols = [
+        c
+        for c in (
+            "sku_id",
+            "sku_name",
+            "launch_date",
+            "price_inr",
+            "colour",
+            "material",
+            "price_band",
+            "marketing_spend_flag",
+        )
+        if c in raw.columns
+    ]
     base_cols = ["sku_id", "category", "sub_category"] + (["price_inr"] if "price_inr" in cleaned.columns else [])
     merged = cleaned[base_cols].copy()
     merged["sku_id"] = merged["sku_id"].astype(str).str.strip()
@@ -53,9 +77,11 @@ def build_products_table(new_skus_path: Path) -> pd.DataFrame:
     if merged["unit_price"].isna().any() or (merged["unit_price"] <= 0).any():
         raise ValueError("new_skus.csv 'price_inr' must contain only positive finite numbers")
 
-    for col in ("sku_name", "launch_date"):
+    for col in ("sku_name", "launch_date", "colour", "material", "price_band"):
         if col not in merged.columns:
             merged[col] = ""
+    if "marketing_spend_flag" not in merged.columns:
+        merged["marketing_spend_flag"] = 0
 
     out = merged[list(COLUMNS)].copy()
     out["sku_id"] = out["sku_id"].astype(str).str.strip()
@@ -66,6 +92,10 @@ def build_products_table(new_skus_path: Path) -> pd.DataFrame:
         lambda v: str(pd.Timestamp(v).date()) if pd.notna(v) and str(v).strip() != "" else ""
     )
     out["unit_price"] = out["unit_price"].astype(float)
+    out["colour"] = out["colour"].fillna("").astype(str).str.strip()
+    out["material"] = out["material"].fillna("").astype(str).str.strip()
+    out["price_band"] = out["price_band"].fillna("").astype(str).str.strip()
+    out["marketing_spend_flag"] = pd.to_numeric(out["marketing_spend_flag"], errors="raise").astype(int)
     out = out.drop_duplicates("sku_id", keep="first").reset_index(drop=True)
     return out
 

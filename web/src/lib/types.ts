@@ -101,6 +101,10 @@ export const PRODUCT_ROW_KEYS = [
   "sub_category",
   "launch_date",
   "unit_price",
+  "colour",
+  "material",
+  "price_band",
+  "marketing_spend_flag",
 ] as const;
 
 export interface ProductRow {
@@ -110,6 +114,10 @@ export interface ProductRow {
   sub_category: string;
   launch_date: string;
   unit_price: number;
+  colour: string;
+  material: string;
+  price_band: string;
+  marketing_spend_flag: number;
 }
 
 export const HOLIDAY_WEEK_ROW_KEYS = [

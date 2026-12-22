@@ -756,7 +756,8 @@
   color: var(--text-muted);
 }
 
-.filter-field input {
+.filter-field input,
+.filter-field select {
   width: 100%;
   min-width: 0;
   padding: 6px 8px;
@@ -767,6 +768,12 @@
   font: inherit;
   font-size: 13px;
   font-variant-numeric: tabular-nums;
+}
+
+.selector-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+  gap: 12px;
 }
 
 .cost-popover-footer {

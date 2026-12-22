@@ -70,6 +70,12 @@ test("FULL_CODE/artifacts/R4_dev_predictions.csv header matches DevPredictionRow
 
 test("FULL_CODE/artifacts/products.csv header matches ProductRow keys", () => {
   assertHeaderMatches("FULL_CODE/artifacts/products.csv", PRODUCT_ROW_KEYS);
+  const header = readCsvHeader("FULL_CODE/artifacts/products.csv");
+  assert.deepEqual(
+    header,
+    [...PRODUCT_ROW_KEYS],
+    "products.csv column order must match PRODUCT_ROW_KEYS exactly",
+  );
 });
 
 test("FULL_CODE/artifacts/summary.csv header matches SummaryRow keys", () => {
