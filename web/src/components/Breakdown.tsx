@@ -11,8 +11,9 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { formatSignedUnits, formatUnits } from "../lib/format";
+import { formatSignedUnits, formatUnits, roundUnits } from "../lib/format";
 import { buildBreakdownData } from "../lib/productDetail";
+import { sumParts } from "../lib/totals";
 import type { ExplanationRow } from "../lib/types";
 
 interface LabelRenderProps {
@@ -53,18 +54,38 @@ function renderBarEndLabel(props: LabelRenderProps) {
   );
 }
 
-export default function Breakdown({ explanation }: { explanation: ExplanationRow }) {
+export default function Breakdown({
+  explanation,
+  expectedTotal,
+}: {
+  explanation: ExplanationRow;
+  expectedTotal?: number;
+}) {
   const { parts, biggestSentence, xDomain } = useMemo(
     () => buildBreakdownData(explanation),
     [explanation],
   );
   const height = Math.max(300, 30 * parts.length);
+  const targetExpected = expectedTotal ?? explanation.p50_total;
+  const partsTotalRaw = sumParts(explanation);
+  const partsTotalRounded = roundUnits(partsTotalRaw);
+  const expectedRounded = roundUnits(targetExpected);
+  const hasRoundingGap = Math.abs(partsTotalRaw - targetExpected) >= 0.5;
 
   return (
     <div className="breakdown-body" data-testid="breakdown-panel">
       <p className="breakdown-sentence" data-testid="breakdown-sentence">
         {biggestSentence}
       </p>
+      <p className="panel-caption" data-testid="breakdown-parts-total">
+        Total across all 8 parts: <strong>{formatUnits(partsTotalRounded)} units</strong>
+      </p>
+      {hasRoundingGap && (
+        <p className="panel-caption" data-testid="breakdown-gap-disclosure">
+          The parts add up to {formatUnits(partsTotalRounded)} units and the expected total is{" "}
+          {formatUnits(expectedRounded)}; the gap is rounding.
+        </p>
+      )}
       <div className="breakdown-chart-wrap">
         <ResponsiveContainer width="100%" height={height}>
           <BarChart

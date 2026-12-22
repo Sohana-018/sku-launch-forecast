@@ -56,6 +56,8 @@ The run trains a separate model only on SKUs launched before `2025-07-07` (712 S
 
 Uncertainty weights (`config.UNCERTAINTY_WEIGHTS`) are set from the four-origin mean Spearman rho — `distance 0.20`, `disagreement 0.39`, `range_width 0.31`, and `unseen 0.10` (`unseen` was constant in every cohort so its rho is undefined, kept at a `0.10` floor with the other three renormalised into `0.90`; `artifacts/uncertainty_signal_ranking.json`).
 
+The reported portfolio total is summed from unrounded values before rounding once (336,155 units), and buy quantities are computed per product before summing (414,799 units), which is why total buy is not a single ratio times total forecast.
+
 Figures: `FULL_CODE/artifacts/figures/`.
 
 ---
