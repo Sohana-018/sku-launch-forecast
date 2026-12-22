@@ -757,6 +757,50 @@
   }
 }
 
+.weekly-chart-panel .chart-container {
+  width: 100%;
+  min-width: 0;
+}
+
+.chart-legend-line {
+  margin: 10px 0 0;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.breakdown-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 16px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.breakdown-body {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.breakdown-sentence {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text);
+}
+
+.breakdown-chart-wrap {
+  width: 100%;
+  min-width: 0;
+}
+
 @media (max-width: 768px) {
   .app-shell {
     grid-template-columns: minmax(0, 1fr);
