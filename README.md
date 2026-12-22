@@ -44,6 +44,16 @@ The run trains a separate model only on SKUs launched before `2025-07-07` (712 S
 | Scaled interval score (lower is better) | 2.1352 | 2.0216 | **2.0124** |
 | **Primary score** (higher is better) | 0.6257 | 0.6652 | **0.6747** |
 
+**Four rolling origins.** The same pipeline refit at four cutoffs and scored on the launches that followed each one, so the result does not rest on a single split:
+
+| Origin | Cutoff | Train SKUs | Dev SKUs | WAPE | Coverage | Primary |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
+| O1 | 2025-07-07 | 712 | 107 | 41.04% | 78.86% | 0.6747 |
+| O2 | 2025-10-06 | 819 | 97 | 42.94% | 80.54% | 0.6580 |
+| O3 | 2026-01-05 | 916 | 91 | 42.75% | 76.79% | 0.6552 |
+| O4 | 2026-04-06 | 1,007 | 43 | 42.03% | 79.94% | 0.6723 |
+| **Mean** | | | | **42.19%** | **79.03%** | **0.6650** |
+
 Figures: `FULL_CODE/artifacts/figures/`.
 
 ---
@@ -380,7 +390,8 @@ MIT, copyright 2026 IdeaVerse. See `LICENSE`.
 - **Small data.** About 1,050 past SKUs have full 8-week launch curves (launched since 2023-07-03), and the honest holdout has 107 SKUs.
 - **National forecast only.** Store clusters are summed. There is no store-level allocation, and `store_clusters.csv` is not used.
 - **No external signals.** Price is assumed constant for 8 weeks, and there is no competitor, weather or social-media data (none exists in the pack).
-- **Holidays are not model inputs.** A holiday-features experiment was not completed in time, so the model is frozen (CONTRACTS.md 9.6). Holiday effects shown in the app are average uplifts from past sales, not modelled effects, and are not added to the forecast.
+- **Holidays are tested and neutral.** The calendar flags are wired into the model behind `USE_HOLIDAY_FEATURES` and scored on all four origins: mean primary 0.6659 with them against 0.6650 without, and two of the four origins slightly worse. The gain sits inside the paired-bootstrap noise, so the flag stays off (`artifacts/holiday_experiment.json`). Launch month is already in the model as sin/cos, so the flags add little the season encoding was not already carrying. Holiday effects shown in the app are average uplifts from past sales, not modelled effects.
+- **Deeper trees do not help.** Depth 4 with 300 trees lowers mean WAPE to 41.57% from 42.19%, but triples the conformal offset from 0.048 to about 0.15 because the out-of-fold residual tail fattens, and the score falls to 0.6632. Depth 2 stays (`artifacts/depth_sweep.json`).
 - **Confidence fallback is off.** A tested option that blends category-average curves into the analogue blend for low-confidence SKUs lowered the holdout score (0.6747 to 0.6704), so it is off by default (`--confidence-fallback`). Details are in `metrics_final.json` under `confidence_fallback_test`.
 
 **Engineering**
@@ -391,7 +402,7 @@ MIT, copyright 2026 IdeaVerse. See `LICENSE`.
 
 **Next steps**
 
-1. Festival and sale calendar flags as model inputs (our worst misses were festive-season launches).
+1. Replace the single quantile GBR with a two-learner blend, the change with the clearest path past 0.68.
 2. Similarity weights learned from validation data instead of set by hand.
 3. Buy quantities split across the 6 store clusters (the stretch goal).
 4. Re-forecast the remaining weeks after week 1–2 sales arrive.
