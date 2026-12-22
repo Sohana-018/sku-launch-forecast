@@ -452,9 +452,9 @@ export default function BuyPlan({
                 <th className="num">{plainLabel("P10")}</th>
                 <th className="num">{plainLabel("P50")}</th>
                 <th className="num">{plainLabel("P90")}</th>
-                <th className="num">Buy qty</th>
-                <th className="num">Ratio</th>
-                <th>Flag</th>
+                <th className="num">{plainLabel("Buy qty")}</th>
+                <th className="num">{plainLabel("Ratio")}</th>
+                <th>{plainLabel("Flag")}</th>
               </tr>
             </thead>
             <tbody>
@@ -493,6 +493,9 @@ export default function BuyPlan({
             </tbody>
           </table>
         </div>
+        <p className="panel-caption" data-testid="safety-margin-caption">
+          Safety margin is the buffer that covers demand above the forecast.
+        </p>
       </div>
     </section>
   );

@@ -11,6 +11,9 @@ export const PLAIN_LABELS: Readonly<Record<string, string>> = {
   "Unsure score": "how unsure we are",
   "Low confidence": "need a closer look",
   SHAP: "what moved the number",
+  "Buy qty": "order qty",
+  Ratio: "safety margin",
+  Flag: "needs a look",
 };
 
 export function plainLabel(term: string): string {

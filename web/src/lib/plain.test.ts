@@ -20,6 +20,9 @@ test("plainLabel maps every documented technical term to plain buyer words", () 
     "Unsure score": "how unsure we are",
     "Low confidence": "need a closer look",
     SHAP: "what moved the number",
+    "Buy qty": "order qty",
+    Ratio: "safety margin",
+    Flag: "needs a look",
   };
 
   assert.deepEqual(Object.keys(PLAIN_LABELS).sort(), Object.keys(expected).sort());
