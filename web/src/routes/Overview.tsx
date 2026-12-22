@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { useFilters, type ProductSummaryRow } from "../lib/filters";
+import { type ProductSummaryRow } from "../lib/filters";
 
 interface CategoryStats {
   category: string;
@@ -33,8 +33,6 @@ export default function Overview({
 }: {
   filteredRows: readonly ProductSummaryRow[];
 }) {
-  const { totalCount } = useFilters();
-
   let totalP50 = 0;
   let totalBuy = 0;
   let lowConfCount = 0;
@@ -50,9 +48,6 @@ export default function Overview({
     <section className="page-section">
       <header className="page-header">
         <h1>Overview</h1>
-        <p className="page-subtitle" data-testid="overview-count">
-          {filteredRows.length} of {totalCount} products in current view
-        </p>
       </header>
 
       <div className="kpi-grid">

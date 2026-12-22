@@ -24,13 +24,8 @@ function EmptyFilterState() {
   );
 }
 
-function FilteredView({
-  render,
-}: {
-  render: (rows: ReturnType<typeof useFilters>["filteredRows"]) => ReactNode;
-}) {
+function ArtifactsReady({ children }: { children: ReactNode }) {
   const { loading, error, data } = useArtifacts();
-  const { filteredRows } = useFilters();
 
   if (loading) {
     return (
@@ -49,6 +44,16 @@ function FilteredView({
     );
   }
 
+  return <>{children}</>;
+}
+
+function FilteredView({
+  render,
+}: {
+  render: (rows: ReturnType<typeof useFilters>["filteredRows"]) => ReactNode;
+}) {
+  const { filteredRows } = useFilters();
+
   if (filteredRows.length === 0) {
     return <EmptyFilterState />;
   }
@@ -65,23 +70,36 @@ function AppShell() {
           <Route path="/" element={<Navigate to="/overview" replace />} />
           <Route
             path="/overview"
-            element={<FilteredView render={(rows) => <Overview filteredRows={rows} />} />}
+            element={
+              <ArtifactsReady>
+                <FilteredView render={(rows) => <Overview filteredRows={rows} />} />
+              </ArtifactsReady>
+            }
           />
           <Route
             path="/buy"
-            element={<FilteredView render={(rows) => <BuyPlan filteredRows={rows} />} />}
+            element={
+              <ArtifactsReady>
+                <FilteredView render={(rows) => <BuyPlan filteredRows={rows} />} />
+              </ArtifactsReady>
+            }
           />
           <Route
             path="/product/:sku"
-            element={<FilteredView render={(rows) => <ProductDetail filteredRows={rows} />} />}
+            element={
+              <ArtifactsReady>
+                <ProductDetail />
+              </ArtifactsReady>
+            }
           />
-          <Route
-            path="/new"
-            element={<FilteredView render={(rows) => <NewProduct filteredRows={rows} />} />}
-          />
+          <Route path="/new" element={<NewProduct />} />
           <Route
             path="/accuracy"
-            element={<FilteredView render={(rows) => <Accuracy filteredRows={rows} />} />}
+            element={
+              <ArtifactsReady>
+                <Accuracy />
+              </ArtifactsReady>
+            }
           />
           <Route path="*" element={<NotFound />} />
         </Routes>

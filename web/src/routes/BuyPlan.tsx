@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { useFilters, type ProductSummaryRow } from "../lib/filters";
+import { type ProductSummaryRow } from "../lib/filters";
 
 // Changes 4 and 12 both land in src/routes/BuyPlan.tsx.
 export default function BuyPlan({
@@ -7,8 +7,6 @@ export default function BuyPlan({
 }: {
   filteredRows: readonly ProductSummaryRow[];
 }) {
-  const { totalCount, cu, co } = useFilters();
-
   let totalBuy = 0;
   let totalExpected = 0;
   for (const row of filteredRows) {
@@ -20,9 +18,6 @@ export default function BuyPlan({
     <section className="page-section">
       <header className="page-header">
         <h1>Buy plan</h1>
-        <p className="page-subtitle" data-testid="buy-count">
-          {filteredRows.length} of {totalCount} products &middot; Cu {cu} / Co {co}
-        </p>
       </header>
 
       <div className="kpi-grid">

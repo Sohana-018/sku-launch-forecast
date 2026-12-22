@@ -1,21 +1,12 @@
 import { useArtifacts } from "../lib/ArtifactsContext";
-import { useFilters, type ProductSummaryRow } from "../lib/filters";
 
-export default function Accuracy({
-  filteredRows,
-}: {
-  filteredRows: readonly ProductSummaryRow[];
-}) {
+export default function Accuracy() {
   const { data } = useArtifacts();
-  const { totalCount } = useFilters();
 
   return (
     <section className="page-section">
       <header className="page-header">
         <h1>Accuracy</h1>
-        <p className="page-subtitle">
-          {filteredRows.length} of {totalCount} products in active filter scope
-        </p>
       </header>
 
       <div className="panel">

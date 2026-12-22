@@ -2,19 +2,23 @@ import { Link, useParams } from "react-router-dom";
 import { useArtifacts } from "../lib/ArtifactsContext";
 import { useFilters, type ProductSummaryRow } from "../lib/filters";
 
-export default function ProductDetail({
-  filteredRows,
-}: {
-  filteredRows: readonly ProductSummaryRow[];
-}) {
+export default function ProductDetail() {
   const { sku } = useParams();
   const { data } = useArtifacts();
-  const { totalCount } = useFilters();
+  const { allRows, filteredRows } = useFilters();
 
   let row: ProductSummaryRow | undefined;
-  for (const candidate of filteredRows) {
+  for (const candidate of allRows) {
     if (candidate.sku_id === sku) {
       row = candidate;
+      break;
+    }
+  }
+
+  let inFiltered = false;
+  for (const candidate of filteredRows) {
+    if (candidate.sku_id === sku) {
+      inFiltered = true;
       break;
     }
   }
@@ -33,9 +37,6 @@ export default function ProductDetail({
     <section className="page-section">
       <header className="page-header">
         <h1>Product: {sku}</h1>
-        <p className="page-subtitle">
-          {filteredRows.length} of {totalCount} products match sidebar filters
-        </p>
       </header>
 
       {row ? (
@@ -44,6 +45,9 @@ export default function ProductDetail({
           <p className="detail-meta">
             {row.category} &middot; {row.sub_category} &middot; Launch {row.launch_date}
           </p>
+          {!inFiltered && (
+            <p className="detail-meta">Hidden by the current sidebar filters.</p>
+          )}
           {explanationText && <p>{explanationText}</p>}
           <div className="kpi-grid">
             <div className="kpi-card">
@@ -68,7 +72,7 @@ export default function ProductDetail({
         </div>
       ) : (
         <div className="panel">
-          <p>This SKU is not in the currently filtered product set.</p>
+          <p>Unknown SKU: {sku}.</p>
           <p>
             <Link to="/overview">Back to Overview</Link>
           </p>
