@@ -251,6 +251,13 @@ def validate_artifact_settings(
             f"{source} settings['cv_strategy']={cv_val!r} does not match active run strategy {active_cv!r}."
         )
 
+    raw_hol = settings.get("use_holidays", False)
+    if not isinstance(raw_hol, (bool, np.bool_)):
+        raise ValueError(
+            f"{source} settings['use_holidays'] must be a boolean, got {raw_hol!r}"
+        )
+    hol_val = bool(raw_hol)
+
     return {
         "mode": mode_val,
         "k": k_val,
@@ -258,6 +265,7 @@ def validate_artifact_settings(
         "use_confidence_fallback": fb_val,
         "target_coverage": cov_val,
         "cv_strategy": cv_val,
+        "use_holidays": hol_val,
     }
 
 
@@ -268,9 +276,11 @@ def build_artifact_settings(
     use_confidence_fallback: bool = False,
     target_coverage: float = TARGET_COVERAGE,
     cv_strategy: str | None = None,
+    use_holidays: bool | None = None,
 ) -> dict:
     """Build and validate canonical provenance settings stored across paired artifacts."""
     selected_cv = str(config_mod.CV_STRATEGY if cv_strategy is None else cv_strategy)
+    selected_hol = bool(config_mod.USE_HOLIDAY_FEATURES) if use_holidays is None else bool(use_holidays)
     return validate_artifact_settings(
         {
             "mode": mode,
@@ -279,6 +289,7 @@ def build_artifact_settings(
             "use_confidence_fallback": use_confidence_fallback,
             "target_coverage": target_coverage,
             "cv_strategy": selected_cv,
+            "use_holidays": selected_hol,
         },
         source="pipeline configuration",
         expected_cv_strategy=selected_cv,
@@ -350,7 +361,7 @@ def validate_artifact_pair(
         )
 
     mismatches: list[str] = []
-    for key in ("mode", "k", "use_confidence_fallback", "cv_strategy"):
+    for key in ("mode", "k", "use_confidence_fallback", "cv_strategy", "use_holidays"):
         if bundle_settings[key] != cal_settings[key]:
             mismatches.append(f"{key}: model_bundle={bundle_settings[key]!r} vs calibration={cal_settings[key]!r}")
     for key in ("percentile", "target_coverage"):
@@ -605,7 +616,7 @@ def validate_artifact_set(
             f"buy-ratio artifact has {br_run_id!r}. Refusing to pair artifacts from different runs."
         )
     mismatches: list[str] = []
-    for key in ("mode", "k", "use_confidence_fallback", "cv_strategy"):
+    for key in ("mode", "k", "use_confidence_fallback", "cv_strategy", "use_holidays"):
         if settings[key] != br_settings[key]:
             mismatches.append(f"{key}: model_bundle={settings[key]!r} vs buy_ratios={br_settings[key]!r}")
     for key in ("percentile", "target_coverage"):
@@ -823,6 +834,7 @@ def _validate_pool(
     encoder: dict,
     feature_columns: object,
     mode: str = MODE,
+    use_holidays: bool = False,
 ) -> None:
     """Validate historical analogue pool arrays, 8-week sales shape, and feature schema."""
     _validate_final_mode(mode)
@@ -874,10 +886,14 @@ def _validate_pool(
             "model_bundle['pool']['feature_names'] and pool feature width must match model_bundle['encoder']"
         )
 
-    expected_model_cols = [*expected_sim_names, *model_mod.MODEL_EXTRA_COLS]
+    expected_model_cols = [
+        *expected_sim_names,
+        *model_mod.MODEL_EXTRA_COLS,
+        *(model_mod.holiday_feature_columns() if use_holidays else []),
+    ]
     if not isinstance(feature_columns, (list, tuple)) or list(feature_columns) != expected_model_cols:
         raise ValueError(
-            "model_bundle['feature_columns'] must match encoded similarity features plus ['week_number', 'analogue_blend']"
+            "model_bundle['feature_columns'] must match encoded similarity features plus expected extra columns"
         )
 
 
@@ -943,11 +959,15 @@ def validate_model_bundle(
 
     _validate_models(model_bundle["models"])
     encoder = _validate_encoder(model_bundle["encoder"])
+    bundle_use_holidays = bool(
+        model_bundle.get("use_holidays", model_bundle.get("settings", {}).get("use_holidays", False))
+    )
     _validate_pool(
         model_bundle["pool"],
         encoder,
         model_bundle["feature_columns"],
         mode=mode,
+        use_holidays=bundle_use_holidays,
     )
     _validate_finite_scalar(model_bundle["conf_threshold"], "model_bundle['conf_threshold']")
 
@@ -1083,11 +1103,14 @@ def predict_with_details(
     mode: str = MODE,
     use_confidence_fallback: bool = False,
     expected_skus: int | None = None,
+    calendar: pd.DataFrame | None = None,
+    use_holidays: bool | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Generate calibrated 8-week national predictions plus diagnostics for new SKUs."""
     submission_df, details_df, _ = _predict_core(
         new_skus_df, model_bundle, calibration_offset, k=k, mode=mode,
         use_confidence_fallback=use_confidence_fallback, expected_skus=expected_skus,
+        calendar=calendar, use_holidays=use_holidays,
     )
     return submission_df, details_df
 
@@ -1102,12 +1125,25 @@ def _predict_core(
     expected_skus: int | None = None,
     use_pooling: bool = USE_PARTIAL_POOLING,
     pool_k: float = POOL_K,
+    calendar: pd.DataFrame | None = None,
+    use_holidays: bool | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """The one inference path shared by the batch run (predict_with_details) and predict_one():
     (submission_df, details_df, X_new), where X_new is the model feature table (8 rows per SKU,
     columns = model_bundle["feature_columns"])."""
     _validate_final_mode(mode)
     validate_model_bundle(model_bundle, mode=mode, require_metadata=False)
+    bundle_use_holidays = bool(
+        model_bundle.get("use_holidays", model_bundle.get("settings", {}).get("use_holidays", False))
+    )
+    requested_use_holidays = (
+        bool(config_mod.USE_HOLIDAY_FEATURES) if use_holidays is None else bool(use_holidays)
+    )
+    if bundle_use_holidays != requested_use_holidays:
+        raise ValueError(
+            f"Incompatible prediction setting 'use_holidays': bundle requires "
+            f"use_holidays={bundle_use_holidays!r}, got use_holidays={requested_use_holidays!r}."
+        )
     if "settings" in model_bundle:
         bundle_settings = model_bundle["settings"]
         if int(k) != int(bundle_settings["k"]):
@@ -1142,12 +1178,22 @@ def _predict_core(
         use_confidence_fallback=use_confidence_fallback,
     )
 
+    if requested_use_holidays and calendar is None:
+        resolved_data = data_mod.resolve_data_dir()
+        calendar = data_mod.build_new_sku_weeks(
+            resolved_data / "new_skus.csv",
+            resolved_data / "holiday_calendar.csv",
+            verbose=False,
+        )
+
     X_new, _, keys_new = model_mod.build_training_table(
         target_sku_ids,
         target_features,
         blends,
         sales=None,
         sim_feature_names=pool["feature_names"],
+        calendar=calendar if requested_use_holidays else None,
+        use_holidays=requested_use_holidays,
     )
     if list(X_new.columns) != list(model_bundle["feature_columns"]):
         raise ValueError(
@@ -1541,8 +1587,7 @@ def predict_one(product: dict, use_holidays: bool | None = None) -> dict:
         from config import USE_HOLIDAY_FEATURES
 
         use_holidays = USE_HOLIDAY_FEATURES
-    if use_holidays:
-        raise NotImplementedError("holiday model arrives in Phase 2")
+    use_holidays = bool(use_holidays)
 
     try:
         from catalog import validate_product
@@ -1564,9 +1609,18 @@ def predict_one(product: dict, use_holidays: bool | None = None) -> dict:
     artifacts = _frozen_artifacts()
     bundle = artifacts["bundle"]
     settings = bundle["settings"]
+    one_calendar = None
+    if use_holidays:
+        resolved_data = data_mod.resolve_data_dir()
+        cal_tbl = data_mod.load_holiday_calendar(resolved_data / "holiday_calendar.csv")
+        sku_dates = pd.DataFrame(
+            [{"sku_id": clean["sku_id"], "launch_date": pd.Timestamp(clean["launch_date"])}]
+        )
+        one_calendar, _ = data_mod._attach_calendar(sku_dates, cal_tbl)
     preds, details, feature_rows = _predict_core(
         _model_row(clean), bundle, artifacts["q"],
         k=settings["k"], use_confidence_fallback=settings["use_confidence_fallback"],
+        calendar=one_calendar, use_holidays=use_holidays,
     )
     preds = preds.sort_values("week_number").reset_index(drop=True)
 

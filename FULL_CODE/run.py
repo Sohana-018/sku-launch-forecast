@@ -214,6 +214,7 @@ def run_dev_holdout(
     target_transform: str | None = None,
     volume_weighted: bool | None = None,
     cv_strategy: str | None = None,
+    use_holidays: bool | None = None,
 ) -> dict:
     """Honest before/after comparison on a future launch cohort the model never saw.
 
@@ -269,6 +270,7 @@ def run_dev_holdout(
     if train_attrs.empty:
         raise ValueError("No eligible training SKUs remain for the dev holdout")
 
+    use_hol = bool(config_mod.USE_HOLIDAY_FEATURES) if use_holidays is None else bool(use_holidays)
     oof_dev = model_mod.oof_predictions(
         train_attrs,
         train_curves,
@@ -280,6 +282,7 @@ def run_dev_holdout(
         target_transform=target_transform,
         volume_weighted=volume_weighted,
         cv_strategy=cv_strategy,
+        use_holidays=use_hol,
     )
     bundle = model_mod.fit_full_model(
         train_attrs,
@@ -290,12 +293,18 @@ def run_dev_holdout(
         mode=mode,
         target_transform=target_transform,
         volume_weighted=volume_weighted,
+        use_holidays=use_hol,
     )
     q = calibrate.fit_offset(oof_dev, target_coverage=target_coverage)
 
     dev_skus = raw_history_attrs[raw_history_attrs["sku_id"].isin(dev_ids)][
         predict_mod.REQUIRED_NEW_SKU_ATTRS
     ].reset_index(drop=True)
+    dev_calendar = None
+    if use_hol:
+        dev_calendar = eligible_curves[
+            eligible_curves["sku_id"].astype(str).str.strip().isin(dev_ids)
+        ].copy()
     _, details = predict_mod.predict_with_details(
         dev_skus,
         bundle,
@@ -303,6 +312,8 @@ def run_dev_holdout(
         k=k,
         mode=mode,
         use_confidence_fallback=use_confidence_fallback,
+        calendar=dev_calendar,
+        use_holidays=use_hol,
     )
     if dev_preds_path is not None:
         preds_out = Path(dev_preds_path)
@@ -710,6 +721,7 @@ def run_pipeline(
     verify_inputs: bool = True,
     manifest_path: str | Path = DEFAULT_MANIFEST_PATH,
     cv_strategy: str | None = None,
+    use_holidays: bool | None = None,
 ) -> dict:
     """Execute end-to-end training, OOF conformal calibration, artifact persistence, and submission prediction.
 
@@ -721,6 +733,9 @@ def run_pipeline(
     """
     _validate_final_mode(mode)
     selected_cv_strategy = str(config_mod.CV_STRATEGY if cv_strategy is None else cv_strategy)
+    selected_use_holidays = (
+        bool(config_mod.USE_HOLIDAY_FEATURES) if use_holidays is None else bool(use_holidays)
+    )
     run_settings = predict_mod.build_artifact_settings(
         mode=mode,
         k=k,
@@ -728,6 +743,7 @@ def run_pipeline(
         use_confidence_fallback=use_confidence_fallback,
         target_coverage=target_coverage,
         cv_strategy=selected_cv_strategy,
+        use_holidays=selected_use_holidays,
     )
     run_id = generate_run_id()
     paths = resolve_data_paths(data_dir)
@@ -767,6 +783,7 @@ def run_pipeline(
         mode=mode,
         use_confidence_fallback=use_confidence_fallback,
         cv_strategy=selected_cv_strategy,
+        use_holidays=selected_use_holidays,
     )
 
     # 5. Fit normalized CQR calibration on training OOF rows and persist calibration report.
@@ -799,6 +816,7 @@ def run_pipeline(
         k=k,
         percentile=percentile,
         mode=mode,
+        use_holidays=selected_use_holidays,
     )
     bundle_artifact = {
         **model_bundle,
@@ -934,6 +952,7 @@ def predict_from_saved_artifacts(
     verify_inputs: bool = True,
     manifest_path: str | Path = DEFAULT_MANIFEST_PATH,
     cv_strategy: str | None = None,
+    use_holidays: bool | None = None,
 ) -> dict:
     """Load-only path: write the submission from saved artifacts with no training.
 

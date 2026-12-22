@@ -84,7 +84,8 @@ def test_predict_one_returns_contract_shape():
 
 
 def test_predict_one_holiday_model_not_available_yet():
-    with pytest.raises(NotImplementedError, match="holiday model arrives in Phase 2"):
+    resolve_pack_or_skip()
+    with pytest.raises(ValueError, match="use_holidays"):
         predict.predict_one(PRODUCT, use_holidays=True)
 
 

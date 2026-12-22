@@ -331,10 +331,15 @@ def build_metrics(
                 f"has {dev['holdout_after'][key]!r}; artifacts are from different runs."
             )
 
+    cal_settings = dict(cal.get("settings", {}))
     metrics = {
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "generated_by": "FULL_CODE/write_metrics_final.py",
         "run_ids": {"dev_holdout": dev.get("run_id"), "calibration": cal.get("run_id")},
+        "settings": {
+            **cal_settings,
+            "use_holidays": bool(cal_settings.get("use_holidays", False)),
+        },
         "dev_holdout": {
             "n_train_skus": int(dev["n_train_skus"]),
             "n_dev_skus": int(dev["n_dev_skus"]),
