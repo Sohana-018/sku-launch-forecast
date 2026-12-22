@@ -110,22 +110,30 @@ export default function BuyPlan({
   const roundingChanged = orderedQty !== yourQty;
 
   const recommended = selectedRow ? selectedRow.buy_qty : 0;
+  const recommendedOrdered = selectedRow ? computePlacedOrder(recommended, packSize, minOrder) : 0;
   const costAtOrdered = selectedRow
     ? costAtQuantity(orderedQty, selectedRow.p10_total, selectedRow.p50_total, selectedRow.p90_total, cu, co)
     : costAtQuantity(0, 0, 0, 0, cu, co);
   const costAtRecommended = selectedRow
-    ? costAtQuantity(recommended, selectedRow.p10_total, selectedRow.p50_total, selectedRow.p90_total, cu, co)
+    ? costAtQuantity(
+        recommendedOrdered,
+        selectedRow.p10_total,
+        selectedRow.p50_total,
+        selectedRow.p90_total,
+        cu,
+        co,
+      )
     : costAtQuantity(0, 0, 0, 0, cu, co);
   const costDiff = costAtOrdered.expected_cost - costAtRecommended.expected_cost;
 
   const tradeoffSentence = describeCostTradeoff(
     orderedQty,
-    recommended,
+    recommendedOrdered,
     costAtOrdered,
     costAtRecommended,
   );
   const budgetOverage = selectedRow
-    ? computeBudgetOverage(orderedQty, budget, cu)
+    ? computeBudgetOverage(orderedQty, budget, selectedRow.unit_price)
     : null;
 
   function handleSaveOverride() {
@@ -282,7 +290,7 @@ export default function BuyPlan({
             </label>
 
             <label className="form-field">
-              <span className="sidebar-label">Order budget (0 = no cap)</span>
+              <span className="sidebar-label">Order budget in rupees (0 = no cap)</span>
               <input
                 type="number"
                 aria-label="Order budget"
@@ -303,6 +311,13 @@ export default function BuyPlan({
           <div className="override-placed-summary">
             <span>
               Order placed: <strong>{formatUnits(orderedQty, { suffix: " units" })}</strong>
+              {recommendedOrdered !== recommended && (
+                <>
+                  {" "}
+                  &middot; Placed recommendation:{" "}
+                  <strong>{formatUnits(recommendedOrdered, { suffix: " units" })}</strong>
+                </>
+              )}
             </span>
             {roundingChanged && (
               <p className="rounding-note" data-testid="rounding-note">

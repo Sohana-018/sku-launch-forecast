@@ -29,3 +29,6 @@ def test_products_csv_matches_buy_csv_and_has_non_empty_fields():
 
     for col in ("sku_name", "category", "sub_category"):
         assert (products[col].str.strip() != "").all(), f"Empty value in column {col}"
+
+    prices = pd.to_numeric(products["unit_price"], errors="raise")
+    assert prices.notna().all() and (prices > 0).all()
