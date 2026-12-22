@@ -22,6 +22,7 @@ import {
   formatUnits,
   roundUnits,
 } from "../lib/format";
+import { plainLabel } from "../lib/plain";
 import { sumBuy, sumExpected } from "../lib/totals";
 
 // Changes 4 and 12 both land in src/routes/BuyPlan.tsx.
@@ -448,9 +449,9 @@ export default function BuyPlan({
                 <th>SKU</th>
                 <th>Product</th>
                 <th>Category</th>
-                <th className="num">P10</th>
-                <th className="num">P50</th>
-                <th className="num">P90</th>
+                <th className="num">{plainLabel("P10")}</th>
+                <th className="num">{plainLabel("P50")}</th>
+                <th className="num">{plainLabel("P90")}</th>
                 <th className="num">Buy qty</th>
                 <th className="num">Ratio</th>
                 <th>Flag</th>

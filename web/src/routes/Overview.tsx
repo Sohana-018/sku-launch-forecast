@@ -19,6 +19,7 @@ import { useDecisions } from "../lib/decisions";
 import { useFilters, type ProductSummaryRow } from "../lib/filters";
 import { formatPercent, formatUnits, roundUnits } from "../lib/format";
 import { leftoverRisk } from "../lib/leftover";
+import { plainLabel } from "../lib/plain";
 import { buildReviewQueueRows } from "../lib/reviewQueue";
 import { headline, sumBuy, sumExpected } from "../lib/totals";
 
@@ -132,14 +133,14 @@ export default function Overview({
 
       <div className="metric-bar" aria-label="Portfolio summary">
         <div className="metric-cell">
-          <span className="metric-label">Expected demand</span>
+          <span className="metric-label">{plainLabel("Expected demand")}</span>
           <strong className="metric-value">
             {formatUnits(roundUnits(summaryStats.expectedTotal))}
           </strong>
           <span className="metric-sub">8-week total units</span>
         </div>
         <div className="metric-cell">
-          <span className="metric-label">Recommended buy</span>
+          <span className="metric-label">{plainLabel("Recommended buy")}</span>
           <strong className="metric-value">{formatUnits(roundUnits(summaryStats.buyTotal))}</strong>
           <span className="metric-sub">
             {summaryStats.buyLift >= 0 ? "+" : ""}
@@ -147,7 +148,7 @@ export default function Overview({
           </span>
         </div>
         <div className="metric-cell">
-          <span className="metric-label">Low confidence</span>
+          <span className="metric-label">{plainLabel("Low confidence")}</span>
           <strong className="metric-value">{formatUnits(summaryStats.lowConfCount)}</strong>
           <span className="metric-sub">
             {formatPercent(summaryStats.lowConfShare, 1)} of selection

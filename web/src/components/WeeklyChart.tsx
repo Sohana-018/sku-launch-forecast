@@ -12,6 +12,7 @@ import {
   YAxis,
 } from "recharts";
 import { formatUnits, roundUnits } from "../lib/format";
+import { plainLabel } from "../lib/plain";
 import {
   buildHolidayLegendLine,
   buildWeeklyChartData,
@@ -138,10 +139,13 @@ export default function WeeklyChart({
             <Tooltip
               formatter={(value: unknown, name: unknown) => {
                 if (Array.isArray(value) && value.length === 2) {
-                  return [`${formatUnits(Number(value[0]))} – ${formatUnits(Number(value[1]))}`, "P10–P90"];
+                  return [
+                    `${formatUnits(Number(value[0]))} – ${formatUnits(Number(value[1]))}`,
+                    plainLabel("P10 \u2013 P90"),
+                  ];
                 }
                 if (name === "p50") {
-                  return [formatUnits(Number(value)), "Expected (P50)"];
+                  return [formatUnits(Number(value)), plainLabel("Expected (P50)")];
                 }
                 return [String(value), String(name)];
               }}

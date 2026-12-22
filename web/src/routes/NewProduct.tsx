@@ -11,6 +11,7 @@ import {
 } from "recharts";
 import { useArtifacts } from "../lib/ArtifactsContext";
 import { formatUnits, roundUnits } from "../lib/format";
+import { plainLabel } from "../lib/plain";
 import type { ProductRow } from "../lib/types";
 import { parseLocalIsoDate, snapToLaunchMonday, validateLaunchDate } from "../lib/validate";
 
@@ -655,22 +656,22 @@ export default function NewProduct() {
 
               <div className="metric-bar" style={{ marginBottom: 14 }}>
                 <div className="metric-cell">
-                  <span className="metric-label">Low (P10)</span>
+                  <span className="metric-label">{plainLabel("P10")}</span>
                   <strong className="metric-value">{formatUnits(liveResult.total.p10)}</strong>
                   <span className="metric-sub">8-week units</span>
                 </div>
                 <div className="metric-cell">
-                  <span className="metric-label">Expected (P50)</span>
+                  <span className="metric-label">{plainLabel("P50")}</span>
                   <strong className="metric-value">{formatUnits(liveResult.total.p50)}</strong>
                   <span className="metric-sub">middle estimate</span>
                 </div>
                 <div className="metric-cell">
-                  <span className="metric-label">High (P90)</span>
+                  <span className="metric-label">{plainLabel("P90")}</span>
                   <strong className="metric-value">{formatUnits(liveResult.total.p90)}</strong>
                   <span className="metric-sub">8-week units</span>
                 </div>
                 <div className="metric-cell">
-                  <span className="metric-label">Recommended buy</span>
+                  <span className="metric-label">{plainLabel("Recommended buy")}</span>
                   <strong className="metric-value">{formatUnits(extractBuyQty(liveResult.buy))}</strong>
                   <span className="metric-sub">cost-aware order</span>
                 </div>
@@ -922,17 +923,17 @@ export default function NewProduct() {
 
               <div className="metric-bar">
                 <div className="metric-cell">
-                  <span className="metric-label">Low (P10)</span>
+                  <span className="metric-label">{plainLabel("P10")}</span>
                   <strong className="metric-value">{formatUnits(exactSummary.p10_total)}</strong>
                   <span className="metric-sub">8-week units</span>
                 </div>
                 <div className="metric-cell">
-                  <span className="metric-label">Expected (P50)</span>
+                  <span className="metric-label">{plainLabel("P50")}</span>
                   <strong className="metric-value">{formatUnits(exactSummary.p50_total)}</strong>
                   <span className="metric-sub">middle estimate</span>
                 </div>
                 <div className="metric-cell">
-                  <span className="metric-label">High (P90)</span>
+                  <span className="metric-label">{plainLabel("P90")}</span>
                   <strong className="metric-value">{formatUnits(exactSummary.p90_total)}</strong>
                   <span className="metric-sub">8-week units</span>
                 </div>
@@ -940,7 +941,8 @@ export default function NewProduct() {
                   <span className="metric-label">Order quantity</span>
                   <strong className="metric-value">{formatUnits(exactSummary.buy_qty)}</strong>
                   <span className="metric-sub">
-                    Unsure score {formatUnits(exactSummary.unsure_score, { decimals: 1 })}
+                    {plainLabel("Unsure score")}{" "}
+                    {formatUnits(exactSummary.unsure_score, { decimals: 1 })}
                   </span>
                 </div>
               </div>

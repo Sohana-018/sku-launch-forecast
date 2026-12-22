@@ -5,6 +5,7 @@ import { useArtifacts } from "../lib/ArtifactsContext";
 import { useFilters, type ProductSummaryRow } from "../lib/filters";
 import { formatUnits } from "../lib/format";
 import { leftoverRisk } from "../lib/leftover";
+import { plainLabel } from "../lib/plain";
 import type { ExplanationRow } from "../lib/types";
 
 export default function ProductDetail() {
@@ -66,26 +67,26 @@ export default function ProductDetail() {
               {row.category} &middot; {row.sub_category} &middot; Launch {row.launch_date}
             </p>
             {!inFiltered && (
-              <p className="detail-meta">Hidden by the current sidebar filters.</p>
+              <p className="detail-meta">Hidden by the current filters.</p>
             )}
             {explanationRow?.plain_statement && <p>{explanationRow.plain_statement}</p>}
             <div className="kpi-grid">
               <div className="kpi-card">
-                <span className="kpi-label">P10 &ndash; P90</span>
+                <span className="kpi-label">{plainLabel("P10 \u2013 P90")}</span>
                 <strong className="kpi-value">
                   {formatUnits(row.p10_total)} &ndash; {formatUnits(row.p90_total)}
                 </strong>
               </div>
               <div className="kpi-card">
-                <span className="kpi-label">Expected (P50)</span>
+                <span className="kpi-label">{plainLabel("Expected (P50)")}</span>
                 <strong className="kpi-value">{formatUnits(row.p50_total)}</strong>
               </div>
               <div className="kpi-card">
-                <span className="kpi-label">Recommended buy</span>
+                <span className="kpi-label">{plainLabel("Recommended buy")}</span>
                 <strong className="kpi-value">{formatUnits(row.buy_qty)}</strong>
               </div>
               <div className="kpi-card">
-                <span className="kpi-label">Unsure score</span>
+                <span className="kpi-label">{plainLabel("Unsure score")}</span>
                 <strong className="kpi-value" data-testid="unsure-score">
                   {formatUnits(row.unsure_score, { decimals: 1 })}
                 </strong>
