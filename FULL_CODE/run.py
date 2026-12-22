@@ -209,6 +209,8 @@ def run_dev_holdout(
     cohort_start: str | None = None,
     cohort_end: str | None = None,
     details_out: list[pd.DataFrame] | None = None,
+    target_transform: str | None = None,
+    volume_weighted: bool | None = None,
 ) -> dict:
     """Honest before/after comparison on a future launch cohort the model never saw.
 
@@ -272,6 +274,8 @@ def run_dev_holdout(
         percentile=percentile,
         mode=mode,
         use_confidence_fallback=use_confidence_fallback,
+        target_transform=target_transform,
+        volume_weighted=volume_weighted,
     )
     bundle = model_mod.fit_full_model(
         train_attrs,
@@ -280,6 +284,8 @@ def run_dev_holdout(
         k=k,
         percentile=percentile,
         mode=mode,
+        target_transform=target_transform,
+        volume_weighted=volume_weighted,
     )
     q = calibrate.fit_offset(oof_dev, target_coverage=target_coverage)
 
@@ -538,6 +544,14 @@ def run_rolling_origins(
             baseline_curves=base_curves,
             target_coverage=target_cov,
         )
+        sku_actual = weekly_capture[0].groupby("sku_id")["actual_units"].sum()
+        q75 = float(sku_actual.quantile(0.75))
+        top_skus = set(sku_actual[sku_actual >= q75].index)
+        top_weekly = weekly_capture[0][weekly_capture[0]["sku_id"].isin(top_skus)]
+        top_quartile_wape = float(
+            calibrate.interval_metrics(top_weekly, target_coverage=target_cov, alpha=ALPHA)["wape"]
+        )
+
         reports[cutoff] = report
         json_payload[cutoff] = {
             **report,
@@ -545,6 +559,7 @@ def run_rolling_origins(
             "cohort_start": c_start,
             "cohort_end": c_end,
             "baseline_holdout": baseline_agg,
+            "top_quartile_wape": round(top_quartile_wape, 6),
         }
         csv_rows.extend(origin_rows)
 

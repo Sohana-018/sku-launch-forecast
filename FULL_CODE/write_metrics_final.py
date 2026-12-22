@@ -235,6 +235,8 @@ def _rolling_origin_sections(artifacts_dir: Path) -> tuple[dict, dict] | None:
             origin_entry["baseline_holdout"] = _pick_metrics(
                 entry["baseline_holdout"], f"dev_holdout_by_origin[{cutoff}].baseline_holdout"
             )
+        if "top_quartile_wape" in entry:
+            origin_entry["top_quartile_wape"] = _round(float(entry["top_quartile_wape"]))
         dev_holdout_by_origin[cutoff] = origin_entry
         sub = df[df["train_cutoff"] == str(cutoff)]
         if sub.empty:
@@ -358,6 +360,10 @@ def build_metrics(
     rolling = _rolling_origin_sections(artifacts_dir)
     if rolling is not None:
         metrics["dev_holdout_by_origin"], metrics["bootstrap"] = rolling
+
+    variants_path = artifacts_dir / "transform_variants.json"
+    if variants_path.is_file():
+        metrics["transform_variants"] = _read_json(variants_path)
 
     _assert_finite(metrics)
     return metrics

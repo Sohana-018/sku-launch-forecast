@@ -747,6 +747,20 @@ def _validate_models(models: object) -> None:
             raise ValueError(
                 f"model_bundle['models'][{alpha!r}] must expose a callable predict() method"
             )
+    if "transform" in models:
+        transform = models["transform"]
+        if transform not in ("raw", "log1p"):
+            raise ValueError(
+                f"model_bundle['models']['transform'] must be 'raw' or 'log1p', got {transform!r}"
+            )
+        if transform == "log1p":
+            smearing = _validate_finite_scalar(
+                models.get("smearing"), "model_bundle['models']['smearing']"
+            )
+            if smearing < 1.0:
+                raise ValueError(
+                    f"model_bundle['models']['smearing'] must be >= 1.0, got {smearing!r}"
+                )
 
 
 def _validate_pool(

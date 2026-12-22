@@ -7,6 +7,7 @@ import pandas as pd
 from sklearn.ensemble import GradientBoostingRegressor
 from sklearn.model_selection import GroupKFold
 
+import config as config_mod
 from config import (
     CONF_PERCENTILE,
     CV_FOLDS,
@@ -431,12 +432,20 @@ def compute_query_blends(
     return blends, low_conf_flags, mean_dists, unseen_flags
 
 
+def _validate_target_transform(transform: str | None) -> str:
+    resolved = str(config_mod.TARGET_TRANSFORM if transform is None else transform).strip()
+    if resolved not in ("raw", "log1p"):
+        raise ValueError(f"target_transform must be 'raw' or 'log1p', got {transform!r}")
+    return resolved
+
+
 def build_training_table(
     sku_ids: np.ndarray,
     sku_features: np.ndarray,
     blends: np.ndarray,
     sales: np.ndarray | None = None,
     sim_feature_names: list[str] | None = None,
+    volume_weighted: bool | None = None,
 ) -> tuple[pd.DataFrame, pd.Series | None, pd.DataFrame]:
     """Expand per-SKU features and blends into one numeric row per (sku_id, week_number)."""
     ids = _clean_sku_ids(sku_ids)
@@ -480,25 +489,56 @@ def build_training_table(
     )
     assert np.isfinite(sales_arr).all(), "sales contains non-finite values"
     y = pd.Series(sales_arr.reshape(-1), name="national_units", dtype=float)
+    vw = bool(config_mod.VOLUME_WEIGHTED) if volume_weighted is None else bool(volume_weighted)
+    if vw:
+        sku_totals = sales_arr.sum(axis=1)
+        if np.any(sku_totals <= 0.0):
+            sku_totals = np.maximum(sku_totals, 1e-6)
+        raw_weights = np.repeat(sku_totals, HORIZON).astype(float)
+        scaled_weights = raw_weights / float(raw_weights.mean())
+        keys["sample_weight"] = scaled_weights
     return X, y, keys
 
 
 def fit_quantile_models(
     X: pd.DataFrame,
     y: pd.Series | np.ndarray,
-) -> dict[float, GradientBoostingRegressor]:
+    sample_weight: pd.Series | np.ndarray | None = None,
+    target_transform: str | None = None,
+) -> dict[float | str, object]:
     """Fit the three quantile GBDT regressors (P10, P50, P90) using config.GBDT_PARAMS."""
     y_arr = np.asarray(y, dtype=float)
     assert len(X) == len(y_arr), "X and y lengths must match"
     assert np.isfinite(X.to_numpy(dtype=float)).all(), "X contains non-finite values"
     assert np.isfinite(y_arr).all(), "y contains non-finite values"
 
+    transform = _validate_target_transform(target_transform)
+    weight_arr: np.ndarray | None = None
+    if sample_weight is not None:
+        weight_arr = np.asarray(sample_weight, dtype=float)
+        assert weight_arr.shape == (len(X),), "sample_weight length must match X length"
+        assert np.isfinite(weight_arr).all() and (weight_arr > 0.0).all(), (
+            "sample_weight must be finite and strictly positive"
+        )
+
+    y_fit = np.log1p(np.clip(y_arr, 0.0, None)) if transform == "log1p" else y_arr
     params = dict(GBDT_PARAMS)
-    models: dict[float, GradientBoostingRegressor] = {}
+    models: dict[float | str, object] = {}
     for alpha in QUANTILES:
         reg = GradientBoostingRegressor(loss="quantile", alpha=alpha, **params)
-        reg.fit(X, y_arr)
+        if weight_arr is None:
+            reg.fit(X, y_fit)
+        else:
+            reg.fit(X, y_fit, sample_weight=weight_arr)
         models[alpha] = reg
+
+    if transform == "log1p":
+        pred_train = np.asarray(models[0.5].predict(X), dtype=float)
+        resid = y_fit - pred_train
+        raw_smearing = float(np.mean(np.exp(np.clip(resid, -20.0, 20.0))))
+        smearing = max(1.0, raw_smearing)
+        models["transform"] = "log1p"
+        models["smearing"] = smearing
     return models
 
 
@@ -579,6 +619,17 @@ def predict_quantile_bands(
         and np.isfinite(raw_q90).all()
     ), "Model produced non-finite predictions"
 
+    transform = str(models.get("transform", "raw"))
+    if transform == "log1p":
+        smearing = float(models.get("smearing", 1.0))
+        if not np.isfinite(smearing) or smearing < 1.0:
+            raise ValueError(f"log1p smearing factor must be finite and >= 1.0, got {smearing!r}")
+        raw_q10 = np.clip(np.expm1(np.clip(raw_q10, -20.0, 20.0)), 0.0, None) * smearing
+        raw_q50 = np.clip(np.expm1(np.clip(raw_q50, -20.0, 20.0)), 0.0, None) * smearing
+        raw_q90 = np.clip(np.expm1(np.clip(raw_q90, -20.0, 20.0)), 0.0, None) * smearing
+    elif transform != "raw":
+        raise ValueError(f"Unsupported model transform: {transform!r}")
+
     # Displayed P50 always uses the genuine median model output, never a sorted replacement.
     p50 = np.clip(0.5 * blend_arr + 0.5 * raw_q50, 0.0, None)
 
@@ -648,6 +699,8 @@ def fit_full_model(
     k: int = K_NEIGHBOURS,
     percentile: float = CONF_PERCENTILE,
     mode: str = MODE,
+    target_transform: str | None = None,
+    volume_weighted: bool | None = None,
 ) -> dict:
     """Fit full-history analogue pool, confidence threshold, category averages, and GBDT quantiles."""
     _validate_final_mode(mode)
@@ -679,14 +732,21 @@ def fit_full_model(
     cat_avg = compute_category_averages(pool["attrs"], pool["sales"])
     grp_curves = group_mean_curves(pool["attrs"], pool["sales"])
 
-    X_train, y_train, _ = build_training_table(
+    X_train, y_train, keys_train = build_training_table(
         pool["sku_ids"],
         pool["features"],
         loo_blends,
         sales=pool["sales"],
         sim_feature_names=pool["feature_names"],
+        volume_weighted=volume_weighted,
     )
-    models = fit_quantile_models(X_train, y_train)
+    sample_weight = keys_train["sample_weight"] if "sample_weight" in keys_train.columns else None
+    models = fit_quantile_models(
+        X_train,
+        y_train,
+        sample_weight=sample_weight,
+        target_transform=target_transform,
+    )
     return {
         "models": models,
         "pool": pool,
@@ -707,6 +767,7 @@ def prepare_fold_datasets(
     percentile: float = CONF_PERCENTILE,
     mode: str = MODE,
     use_confidence_fallback: bool = False,
+    volume_weighted: bool | None = None,
 ) -> dict:
     """Build leak-free training and validation fold tables using training-fold data only."""
     _validate_final_mode(mode)
@@ -763,6 +824,7 @@ def prepare_fold_datasets(
         tr_blends,
         sales=tr_sales,
         sim_feature_names=fold_sim_names,
+        volume_weighted=volume_weighted,
     )
     X_val, y_val, keys_val = build_training_table(
         val_sku_ids,
@@ -770,6 +832,7 @@ def prepare_fold_datasets(
         val_blends,
         sales=val_sales,
         sim_feature_names=fold_sim_names,
+        volume_weighted=False,
     )
     return {
         "encoder": fold_encoder,
@@ -801,6 +864,8 @@ def oof_predictions(
     use_confidence_fallback: bool = False,
     pool_k: float = POOL_K,
     use_pooling: bool = USE_PARTIAL_POOLING,
+    target_transform: str | None = None,
+    volume_weighted: bool | None = None,
 ) -> pd.DataFrame:
     """Generate leak-free SKU-grouped out-of-fold quantile predictions across CV_FOLDS."""
     _validate_final_mode(mode)
@@ -833,8 +898,16 @@ def oof_predictions(
             percentile=percentile,
             mode=mode,
             use_confidence_fallback=use_confidence_fallback,
+            volume_weighted=volume_weighted,
         )
-        fold_models = fit_quantile_models(fold_data["X_tr"], fold_data["y_tr"])
+        keys_tr = fold_data["keys_tr"]
+        fold_weights = keys_tr["sample_weight"] if "sample_weight" in keys_tr.columns else None
+        fold_models = fit_quantile_models(
+            fold_data["X_tr"],
+            fold_data["y_tr"],
+            sample_weight=fold_weights,
+            target_transform=target_transform,
+        )
         keys_val = fold_data["keys_val"]
         preds_val = predict_quantile_bands(
             fold_models,
