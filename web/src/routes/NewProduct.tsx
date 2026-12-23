@@ -145,6 +145,7 @@ export default function NewProduct() {
   const [campaignFlag, setCampaignFlag] = useState("0");
   const [submitting, setSubmitting] = useState(false);
   const [wakingModel, setWakingModel] = useState(false);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [liveResult, setLiveResult] = useState<PredictOneResult | null>(null);
   const [offlinePayload, setOfflinePayload] = useState<Record<string, unknown> | null>(null);
@@ -359,9 +360,14 @@ export default function NewProduct() {
     setOfflinePayload(null);
     setSubmitting(true);
     setWakingModel(false);
+    setElapsedSeconds(0);
+    const startedAt = Date.now();
     const wakeTimer = window.setTimeout(() => {
       setWakingModel(true);
     }, 3000);
+    const elapsedTimer = window.setInterval(() => {
+      setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
     try {
       const res = await fetch(`${API_BASE}/api/predict-one`, {
         method: "POST",
@@ -378,7 +384,9 @@ export default function NewProduct() {
       setSubmitError(err instanceof Error ? err.message : String(err));
     } finally {
       window.clearTimeout(wakeTimer);
+      window.clearInterval(elapsedTimer);
       setWakingModel(false);
+      setElapsedSeconds(0);
       setSubmitting(false);
     }
   }
@@ -467,6 +475,27 @@ export default function NewProduct() {
             </section>
           )}
 
+          {submitting && wakingModel && (
+            <section className="wake-card" role="status" aria-live="polite">
+              <div className="wake-card-top">
+                <div className="wake-card-title-row">
+                  <span className="wake-spinner" aria-hidden="true" />
+                  <strong className="wake-card-title">
+                    The server is waking up, this can take up to a minute
+                  </strong>
+                </div>
+                <span className="wake-elapsed-chip">{elapsedSeconds}s elapsed</span>
+              </div>
+              <p className="wake-card-sub">
+                Live forecasting runs on a cloud container that cold-starts when idle. This form
+                activates automatically as soon as it responds.
+              </p>
+              <div className="wake-progress-track" aria-hidden="true">
+                <div className="wake-progress-fill" />
+              </div>
+            </section>
+          )}
+
           <form className="panel" onSubmit={handleSubmit} noValidate>
             <div className="panel-header">
               <div>
@@ -480,11 +509,7 @@ export default function NewProduct() {
                 className="btn-primary"
                 disabled={submitting}
               >
-                {submitting
-                  ? wakingModel
-                    ? "Waking the model. The first request can take about a minute."
-                    : "Forecasting..."
-                  : "Generate forecast"}
+                {submitting ? "Forecasting..." : "Generate forecast"}
               </button>
             </div>
 
