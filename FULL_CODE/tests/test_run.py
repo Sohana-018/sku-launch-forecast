@@ -309,6 +309,8 @@ def test_run_pipeline_uses_full_history_encoder_and_eligible_pool(
         "percentile": float(config.CONF_PERCENTILE),
         "use_confidence_fallback": False,
         "target_coverage": float(config.TARGET_COVERAGE),
+        "cv_strategy": config.CV_STRATEGY,
+        "use_holidays": config.USE_HOLIDAY_FEATURES,
     }
     assert isinstance(summary["run_id"], str) and len(summary["run_id"]) > 0
     assert reloaded_bundle["run_id"] == cal_payload["run_id"] == summary["run_id"]
