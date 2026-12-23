@@ -183,27 +183,31 @@ export default function BuyPlan({
 
   return (
     <section className="page-section">
-      <header className="page-header">
-        <h1>Buy plan</h1>
-        <p className="page-subtitle">
+      <header className="hero">
+        <span className="hero-kicker">Purchasing workbench</span>
+        <h1>Order plan</h1>
+        <p>
           Adjust quantities, pack rounding, and unit-price budgets before exporting.
         </p>
       </header>
 
       <FilterBar />
 
-      <div className="kpi-grid">
-        <div className="kpi-card">
-          <span className="kpi-label">Products in plan</span>
-          <strong className="kpi-value">{formatUnits(filteredRows.length)}</strong>
+      <div className="metric-bar">
+        <div className="metric-cell">
+          <span className="metric-label">Products in plan</span>
+          <strong className="metric-value">{formatUnits(filteredRows.length)}</strong>
+          <span className="metric-sub">matching current filters</span>
         </div>
-        <div className="kpi-card">
-          <span className="kpi-label">Expected 8-week units</span>
-          <strong className="kpi-value">{formatUnits(totalExpected)}</strong>
+        <div className="metric-cell">
+          <span className="metric-label">Expected 8-week units</span>
+          <strong className="metric-value">{formatUnits(totalExpected)}</strong>
+          <span className="metric-sub">summed before rounding</span>
         </div>
-        <div className="kpi-card">
-          <span className="kpi-label">Recommended buy units</span>
-          <strong className="kpi-value">{formatUnits(totalBuy)}</strong>
+        <div className="metric-cell">
+          <span className="metric-label">Recommended buy units</span>
+          <strong className="metric-value">{formatUnits(totalBuy)}</strong>
+          <span className="metric-sub">cost-aware order total</span>
         </div>
       </div>
 
@@ -244,7 +248,7 @@ export default function BuyPlan({
 
           <div className="override-form-grid">
             <label className="form-field">
-              <span className="sidebar-label">Your purchase quantity</span>
+              <span className="filter-label">Your purchase quantity</span>
               <input
                 type="number"
                 aria-label="Your purchase quantity"
@@ -263,7 +267,7 @@ export default function BuyPlan({
             </label>
 
             <label className="form-field">
-              <span className="sidebar-label">Supplier pack size</span>
+              <span className="filter-label">Supplier pack size</span>
               <input
                 type="number"
                 aria-label="Supplier pack size"
@@ -282,7 +286,7 @@ export default function BuyPlan({
             </label>
 
             <label className="form-field">
-              <span className="sidebar-label">Minimum order</span>
+              <span className="filter-label">Minimum order</span>
               <input
                 type="number"
                 aria-label="Minimum order"
@@ -301,7 +305,7 @@ export default function BuyPlan({
             </label>
 
             <label className="form-field">
-              <span className="sidebar-label">Order budget in rupees (0 = no cap)</span>
+              <span className="filter-label">Order budget in rupees (0 = no cap)</span>
               <input
                 type="number"
                 aria-label="Order budget"
@@ -371,7 +375,7 @@ export default function BuyPlan({
 
           <div className="override-save-row">
             <label className="form-field override-note-field">
-              <span className="sidebar-label">Note</span>
+              <span className="filter-label">Note</span>
               <input
                 type="text"
                 aria-label="Override note"

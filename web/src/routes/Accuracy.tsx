@@ -90,41 +90,42 @@ export default function Accuracy() {
 
   return (
     <section className="page-section">
-      <header className="page-header">
+      <header className="hero">
+        <span className="hero-kicker">Holdout evaluation</span>
         <h1>Accuracy</h1>
-        <p className="page-subtitle">
+        <p>
           Holdout evaluation across the initial dev split (O1) and four rolling launch cutoffs.
         </p>
       </header>
 
-      <div className="kpi-grid" aria-label="Primary holdout metrics">
-        <div className="kpi-card">
-          <span className="kpi-label">Dev holdout WAPE</span>
-          <strong className="kpi-value">
+      <div className="metric-bar" aria-label="Primary holdout metrics">
+        <div className="metric-cell">
+          <span className="metric-label">Dev holdout WAPE</span>
+          <strong className="metric-value">
             {formatPercent(dev_holdout.holdout_after.wape, 2)}
           </strong>
-          <span className="kpi-sub">O1 ({formatUnits(dev_holdout.n_dev_skus)} SKUs)</span>
+          <span className="metric-sub">O1 ({formatUnits(dev_holdout.n_dev_skus)} SKUs)</span>
         </div>
-        <div className="kpi-card">
-          <span className="kpi-label">Interval coverage</span>
-          <strong className="kpi-value">
+        <div className="metric-cell">
+          <span className="metric-label">Interval coverage</span>
+          <strong className="metric-value">
             {formatPercent(dev_holdout.holdout_after.coverage, 2)}
           </strong>
-          <span className="kpi-sub">target 80.00%</span>
+          <span className="metric-sub">target 80.00%</span>
         </div>
-        <div className="kpi-card">
-          <span className="kpi-label">Primary score</span>
-          <strong className="kpi-value">
+        <div className="metric-cell">
+          <span className="metric-label">Primary score</span>
+          <strong className="metric-value">
             {formatUnits(dev_holdout.holdout_after.primary_score, { decimals: 4 })}
           </strong>
-          <span className="kpi-sub">
+          <span className="metric-sub">
             {formatSignedFixed(o1DeltaPrimary)} vs baseline
           </span>
         </div>
-        <div className="kpi-card">
-          <span className="kpi-label">Holdout SKUs</span>
-          <strong className="kpi-value">{formatUnits(dev_holdout.n_dev_skus)}</strong>
-          <span className="kpi-sub">cutoff {dev_holdout.train_cutoff}</span>
+        <div className="metric-cell">
+          <span className="metric-label">Holdout SKUs</span>
+          <strong className="metric-value">{formatUnits(dev_holdout.n_dev_skus)}</strong>
+          <span className="metric-sub">cutoff {dev_holdout.train_cutoff}</span>
         </div>
       </div>
 

@@ -42,7 +42,7 @@ function HolidayRunLabel({
     <text
       x={textX}
       y={textY}
-      fill="#f59e0b"
+      fill="var(--series-secondary)"
       fontSize={11}
       fontWeight={600}
       textAnchor={rightAligned ? "end" : "start"}
@@ -121,22 +121,33 @@ export default function WeeklyChart({
             data={points}
             margin={{ top: 18, right: 16, bottom: 8, left: 8 }}
           >
-            <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" vertical={false} />
+            <CartesianGrid strokeDasharray="2 2" stroke="var(--grid-line)" vertical={false} />
             <XAxis
               dataKey="week_number"
               type="number"
               domain={[0.5, 8.5]}
               ticks={[1, 2, 3, 4, 5, 6, 7, 8]}
               tickFormatter={(w: number) => `Week ${w}`}
-              tick={{ fontSize: 12, fill: "#4b5563" }}
+              tick={{ fontSize: 12, fill: "var(--text-subtle)" }}
+              axisLine={{ stroke: "var(--border)" }}
+              tickLine={false}
             />
             <YAxis
               domain={[0, yMax]}
               tickFormatter={(v: number) => formatUnits(v)}
-              tick={{ fontSize: 12, fill: "#4b5563" }}
+              tick={{ fontSize: 12, fill: "var(--text-subtle)" }}
+              axisLine={false}
+              tickLine={false}
               width={60}
             />
             <Tooltip
+              contentStyle={{
+                backgroundColor: "var(--card-elevated)",
+                border: "1px solid var(--border-strong)",
+                borderRadius: 6,
+                fontSize: 12,
+                color: "var(--text)",
+              }}
               formatter={(value: unknown, name: unknown) => {
                 if (Array.isArray(value) && value.length === 2) {
                   return [
@@ -170,8 +181,8 @@ export default function WeeklyChart({
                 x2={run.x2}
                 y1={0}
                 y2={yMax}
-                fill="#f59e0b"
-                fillOpacity={0.18}
+                fill="var(--series-secondary)"
+                fillOpacity={0.14}
                 ifOverflow="extendDomain"
                 label={
                   <HolidayRunLabel
@@ -186,8 +197,8 @@ export default function WeeklyChart({
               <ReferenceLine
                 key={`line-${run.startWeek}`}
                 x={run.startWeek}
-                stroke="#f59e0b"
-                strokeOpacity={0.35}
+                stroke="var(--series-secondary)"
+                strokeOpacity={0.45}
                 strokeDasharray="2 2"
               />
             ))}
@@ -196,18 +207,20 @@ export default function WeeklyChart({
               type="monotone"
               dataKey="bandRange"
               stroke="none"
-              fill="#1d4ed8"
-              fillOpacity={0.18}
-              isAnimationActive={false}
+              fill="var(--series-band)"
+              fillOpacity={0.6}
+              isAnimationActive
+              animationDuration={450}
             />
             <Line
               type="monotone"
               dataKey="p50"
-              stroke="#1d4ed8"
+              stroke="var(--accent)"
               strokeWidth={2.5}
-              dot={{ r: 3.5, fill: "#1d4ed8" }}
+              dot={{ r: 3.5, fill: "var(--accent)", strokeWidth: 0 }}
               activeDot={{ r: 5 }}
-              isAnimationActive={false}
+              isAnimationActive
+              animationDuration={500}
             />
           </ComposedChart>
         </ResponsiveContainer>

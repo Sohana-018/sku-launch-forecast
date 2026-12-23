@@ -44,7 +44,7 @@ function renderBarEndLabel(props: LabelRenderProps) {
     <text
       x={textX}
       y={y + height / 2 + 4}
-      fill="#111827"
+      fill="var(--text)"
       fontSize={12}
       fontWeight={500}
       textAnchor={textAnchor}
@@ -93,26 +93,41 @@ export default function Breakdown({
             data={parts}
             margin={{ top: 10, right: 64, bottom: 10, left: 16 }}
           >
-            <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" horizontal={false} />
+            <CartesianGrid strokeDasharray="2 2" stroke="var(--grid-line)" horizontal={false} />
             <XAxis
               type="number"
               domain={xDomain}
               tickFormatter={(v: number) => formatUnits(v)}
-              tick={{ fontSize: 12, fill: "#4b5563" }}
+              tick={{ fontSize: 12, fill: "var(--text-subtle)" }}
+              axisLine={{ stroke: "var(--border)" }}
+              tickLine={false}
             />
             <YAxis
               type="category"
               dataKey="label"
               width={255}
-              tick={{ fontSize: 12, fill: "#111827" }}
+              tick={{ fontSize: 12, fill: "var(--text)" }}
+              axisLine={false}
+              tickLine={false}
             />
             <Tooltip
+              cursor={{ fill: "var(--surface-hover)" }}
+              contentStyle={{
+                backgroundColor: "var(--card-elevated)",
+                border: "1px solid var(--border-strong)",
+                borderRadius: 6,
+                fontSize: 12,
+                color: "var(--text)",
+              }}
               formatter={(value: unknown) => [formatSignedUnits(Number(value)), "Units"]}
             />
-            <ReferenceLine x={0} stroke="#6b7280" strokeWidth={1.5} />
-            <Bar dataKey="units" isAnimationActive={false} radius={[3, 3, 3, 3]}>
+            <ReferenceLine x={0} stroke="var(--border-strong)" strokeWidth={1.5} />
+            <Bar dataKey="units" isAnimationActive animationDuration={450} radius={[3, 3, 3, 3]}>
               {parts.map((entry) => (
-                <Cell key={entry.key} fill={entry.units >= 0 ? "#10b981" : "#ef4444"} />
+                <Cell
+                  key={entry.key}
+                  fill={entry.units >= 0 ? "var(--ok-text)" : "var(--accent)"}
+                />
               ))}
               <LabelList dataKey="units" content={renderBarEndLabel} />
             </Bar>

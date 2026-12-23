@@ -154,3 +154,18 @@
     animation: none !important;
   }
 }
+
+.breadcrumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: var(--text-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+.breadcrumb a {
+  font-weight: 600;
+  color: var(--accent);
+}

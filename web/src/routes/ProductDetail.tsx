@@ -55,41 +55,52 @@ export default function ProductDetail() {
 
   return (
     <section className="page-section">
-      <header className="page-header">
-        <h1>Product: {sku}</h1>
+      <header className="hero">
+        <nav className="breadcrumb" aria-label="Breadcrumb">
+          <Link to="/overview">← Overview</Link>
+          <span aria-hidden="true">/</span>
+          <span>{sku}</span>
+        </nav>
+        <h1>{row ? row.sku_name : `Product: ${sku}`}</h1>
+        {row && (
+          <p>
+            {row.sku_id} &middot; {row.category} &middot; {row.sub_category} &middot; Launch{" "}
+            {row.launch_date}
+          </p>
+        )}
       </header>
 
       {row ? (
         <>
           <div className="panel">
-            <h2>{row.sku_name}</h2>
-            <p className="detail-meta">
-              {row.category} &middot; {row.sub_category} &middot; Launch {row.launch_date}
-            </p>
             {!inFiltered && (
               <p className="detail-meta">Hidden by the current filters.</p>
             )}
             {explanationRow?.plain_statement && <p>{explanationRow.plain_statement}</p>}
-            <div className="kpi-grid">
-              <div className="kpi-card">
-                <span className="kpi-label">{plainLabel("P10 \u2013 P90")}</span>
-                <strong className="kpi-value">
+            <div className="metric-bar">
+              <div className="metric-cell">
+                <span className="metric-label">{plainLabel("P10 \u2013 P90")}</span>
+                <strong className="metric-value">
                   {formatUnits(row.p10_total)} &ndash; {formatUnits(row.p90_total)}
                 </strong>
+                <span className="metric-sub">8-week likely range</span>
               </div>
-              <div className="kpi-card">
-                <span className="kpi-label">{plainLabel("Expected (P50)")}</span>
-                <strong className="kpi-value">{formatUnits(row.p50_total)}</strong>
+              <div className="metric-cell">
+                <span className="metric-label">{plainLabel("Expected (P50)")}</span>
+                <strong className="metric-value">{formatUnits(row.p50_total)}</strong>
+                <span className="metric-sub">8-week middle estimate</span>
               </div>
-              <div className="kpi-card">
-                <span className="kpi-label">{plainLabel("Recommended buy")}</span>
-                <strong className="kpi-value">{formatUnits(row.buy_qty)}</strong>
+              <div className="metric-cell">
+                <span className="metric-label">{plainLabel("Recommended buy")}</span>
+                <strong className="metric-value">{formatUnits(row.buy_qty)}</strong>
+                <span className="metric-sub">cost-aware order</span>
               </div>
-              <div className="kpi-card">
-                <span className="kpi-label">{plainLabel("Unsure score")}</span>
-                <strong className="kpi-value" data-testid="unsure-score">
+              <div className="metric-cell">
+                <span className="metric-label">{plainLabel("Unsure score")}</span>
+                <strong className="metric-value" data-testid="unsure-score">
                   {formatUnits(row.unsure_score, { decimals: 1 })}
                 </strong>
+                <span className="metric-sub">0–100 uncertainty scale</span>
               </div>
             </div>
             {risk && (risk.level !== "none" || risk.shortfallUnits > 0) && (
