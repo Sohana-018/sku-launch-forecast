@@ -68,7 +68,7 @@ export function validateLaunchDate(
 ): string | null {
   const parsed = parseLocalIsoDate(value);
   if (!parsed) {
-    return "That date is not a Monday. Launch weeks start on Mondays.";
+    return "Enter a date as YYYY-MM-DD.";
   }
 
   const firstDate = first ? parseLocalIsoDate(first) : null;

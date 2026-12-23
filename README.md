@@ -54,7 +54,7 @@ The run trains a separate model only on SKUs launched before `2025-07-07` (712 S
 | O4 | 2026-04-06 | 1,007 | 43 | 42.03% | 79.94% | 0.6723 |
 | **Mean** | | | | **42.19%** | **79.03%** | **0.6650** |
 
-Uncertainty weights (`config.UNCERTAINTY_WEIGHTS`) are set from the four-origin mean Spearman rho — `distance 0.20`, `disagreement 0.39`, `range_width 0.31`, and `unseen 0.10` (`unseen` was constant in every cohort so its rho is undefined, kept at a `0.10` floor with the other three renormalised into `0.90`; `artifacts/uncertainty_signal_ranking.json`).
+Uncertainty weights (`config.UNCERTAINTY_WEIGHTS`) are set from the four-origin mean Spearman rho — `distance 0.20`, `disagreement 0.39`, `range_width 0.31`, and `unseen 0.10` (`unseen` was constant in every cohort so its rho is undefined, kept at a `0.10` floor with the other three renormalised into `0.90`; `artifacts/uncertainty_signal_ranking.json`). Those weights were measured on the same four rolling origins they are scored on, so the re-weighting is in-sample: the mean composite Spearman rho moved from 0.1179 to 0.1257 and the mean top-decile lift from 2.57 to 2.54, both within noise, and it is not claimed as an improvement.
 
 The reported portfolio total is summed from unrounded values before rounding once (336,155 units), and buy quantities are computed per product before summing (414,799 units), which is why total buy is not a single ratio times total forecast.
 
