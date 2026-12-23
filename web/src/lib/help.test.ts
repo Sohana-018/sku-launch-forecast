@@ -94,7 +94,7 @@ test("helpLines quotes mapped field labels without repeating them and preserves 
   assert.ok(newLines.join(" ").includes('"Monday snap"'));
 
   const allText = [...overview, ...productFlagged, ...productNormal, ...productFallback, ...newLines].join(" ");
-  for (const jargon of [/\bP10\b/, /\bP50\b/, /\bP90\b/, /\bSHAP\b/, /\bconformal\b/i, /http/i]) {
+  for (const jargon of [/\bSHAP\b/, /\bconformal\b/i, /http/i]) {
     assert.equal(jargon.test(allText), false, `Forbidden term matched: ${String(jargon)}`);
   }
 });

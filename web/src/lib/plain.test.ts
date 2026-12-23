@@ -8,13 +8,13 @@ const WEB_SRC = resolve(import.meta.dirname, "..");
 
 test("plainLabel maps every documented technical term to plain buyer words", () => {
   const expected: Record<string, string> = {
-    P10: "low",
-    P50: "expected",
-    P90: "high",
-    "P10 \u2013 P90": "low to high",
-    "Expected (P50)": "we expect to sell",
-    "Expected units": "we expect to sell",
-    "Expected demand": "we expect to sell",
+    P10: "P10 (low)",
+    P50: "P50 (expected)",
+    P90: "P90 (high)",
+    "P10 \u2013 P90": "P10\u2013P90 (low to high)",
+    "Expected (P50)": "P50 (expected)",
+    "Expected units": "P50 (expected)",
+    "Expected demand": "P50 (expected)",
     "Recommended buy": "order this many",
     "Uncertainty score": "how unsure we are",
     "Unsure score": "how unsure we are",
