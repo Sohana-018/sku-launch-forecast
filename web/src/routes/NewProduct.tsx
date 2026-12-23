@@ -144,6 +144,7 @@ export default function NewProduct() {
   const [dateError, setDateError] = useState<string | null>(null);
   const [campaignFlag, setCampaignFlag] = useState("0");
   const [submitting, setSubmitting] = useState(false);
+  const [wakingModel, setWakingModel] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [liveResult, setLiveResult] = useState<PredictOneResult | null>(null);
   const [offlinePayload, setOfflinePayload] = useState<Record<string, unknown> | null>(null);
@@ -357,6 +358,10 @@ export default function NewProduct() {
 
     setOfflinePayload(null);
     setSubmitting(true);
+    setWakingModel(false);
+    const wakeTimer = window.setTimeout(() => {
+      setWakingModel(true);
+    }, 3000);
     try {
       const res = await fetch(`${API_BASE}/api/predict-one`, {
         method: "POST",
@@ -372,6 +377,8 @@ export default function NewProduct() {
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : String(err));
     } finally {
+      window.clearTimeout(wakeTimer);
+      setWakingModel(false);
       setSubmitting(false);
     }
   }
@@ -473,7 +480,11 @@ export default function NewProduct() {
                 className="btn-primary"
                 disabled={submitting}
               >
-                {submitting ? "Forecasting..." : "Generate forecast"}
+                {submitting
+                  ? wakingModel
+                    ? "Waking the model. The first request can take about a minute."
+                    : "Forecasting..."
+                  : "Generate forecast"}
               </button>
             </div>
 

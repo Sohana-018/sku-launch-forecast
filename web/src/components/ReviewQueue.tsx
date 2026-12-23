@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { nextUnreviewedSku, useDecisions, type DecisionKind } from "../lib/decisions";
 import { formatSignedUnits, formatUnits, roundUnits } from "../lib/format";
+import { plainLabel } from "../lib/plain";
 import type { ReviewQueueRow } from "../lib/reviewQueue";
 
 export default function ReviewQueue({ rows }: { rows: readonly ReviewQueueRow[] }) {
@@ -108,14 +109,14 @@ export default function ReviewQueue({ rows }: { rows: readonly ReviewQueueRow[] 
 
           <div className="review-metrics-cols">
             <div className="review-metric-box">
-              <span className="kpi-label">we expect to sell</span>
+              <span className="kpi-label">{plainLabel("Expected (P50)")}</span>
               <strong className="review-metric-value">{formatUnits(currentRow.p50_total)}</strong>
               <span className="review-metric-sub">
                 {formatUnits(currentRow.p10_total)} to {formatUnits(currentRow.p90_total)} range
               </span>
             </div>
             <div className="review-metric-box">
-              <span className="kpi-label">order this many</span>
+              <span className="kpi-label">{plainLabel("Recommended buy")}</span>
               <strong className="review-metric-value">{formatUnits(currentRow.buy_qty)}</strong>
               <span className="review-metric-sub">
                 {formatSignedUnits(gapToExpected)} vs expected

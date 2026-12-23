@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from "react";
+import { useEffect, useMemo, type ReactNode } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import HelpPanel from "./components/HelpPanel";
 import TopNav from "./components/TopNav";
@@ -134,6 +134,14 @@ function AppShell() {
 export default function App() {
   const { data } = useArtifacts();
   const [decisions] = useDecisions();
+
+  useEffect(() => {
+    const apiUrl = String(import.meta.env.VITE_API_URL ?? "").trim().replace(/\/$/, "");
+    if (!apiUrl) return;
+    fetch(`${apiUrl}/api/health`).catch(() => {
+      // ignore wake-up errors; never block rendering
+    });
+  }, []);
 
   const allRows = useMemo(
     () => (data ? buildProductRows(data.products, data.summary, data.buy) : []),
