@@ -16,7 +16,7 @@ Every `[x]` row below was verified side by side against the running Streamlit re
 | Checked | Item | Expected | Note (`app.py` vs React `web/`) |
 | :---: | :--- | :--- | :--- |
 | [x] | Product count | 150 | `150` in `app.py` `_headline_metrics` (`Products forecast: 150 of 150 in total`) and `/overview` (`HeroBand` `150 SKUs` / `FilterBar` `Showing 150 of 150`). |
-| [x] | Headline expected 8-week units | 336,155 (`336155.49`) | `336,155` in `app.py` `_headline_metrics` (`Expected 8-week units`) and `/overview` (`we expect to sell`: `336,155`). |
+| [x] | Headline expected 8-week units | 336,155 (`336155.49`) | `336,155` in `app.py` `_headline_metrics` (`Expected 8-week units`) and `/overview` (`P50 (expected)`: `336,155`). |
 | [x] | Headline recommended buy units | 414,799 | `414,799` in `app.py` `_headline_metrics` (`Recommended buy`) and `/overview` (`order this many`: `414,799`). |
 | [x] | Products needing a closer look | 33 | `33` in `app.py` `_headline_metrics` (`Products needing a closer look`) and `/overview` (`need a closer look`: `33`). |
 
@@ -88,7 +88,7 @@ Neither `app.py` (`_render_overview_tab` groups by `category` only) nor React `/
 | [x] | `driver_4` (`sub_category_t_shirts`) | -24.18 (`-24`) | `-24` in React `Breakdown`; `-24.18` in `app.py` `_render_product_breakdown` (`explanations.csv`). |
 | [x] | `driver_5` (`marketing_spend_flag`) | +24.11 (`+24`) | `+24` in React `Breakdown`; `+24.11` in `app.py` `_render_product_breakdown` (`explanations.csv`). |
 | [x] | `other_drivers_units` | -28.38 (`-28`) | `-28` in React `Breakdown`; `-28.38` in `app.py` `_render_product_breakdown` (`explanations.csv`). |
-| [x] | Total (`p50_total`) | 1,419.38 (`1,419`) | `1,419` in React `ProductDetail` (`we expect to sell`, `8-week expected total`, `Total across all 8 parts`); `1,419 units` in `app.py` `_render_buy_plan_tab` & `_render_product_breakdown`. |
+| [x] | Total (`p50_total`) | 1,419.38 (`1,419`) | `1,419` in React `ProductDetail` (`P50 (expected)`, `8-week expected total`, `Total across all 8 parts`); `1,419 units` in `app.py` `_render_buy_plan_tab` & `_render_product_breakdown`. |
 | [x] | Recommended buy (`buy_qty`) | 1,751 (`1,750` in sentence) | `1,751` in React `ProductDetail` (`order this many`) & `BuyPlan` (`1,751`); `1,751 units` in `app.py` `_render_buy_plan_tab` metric row (`recommended`). |
 | [x] | Unsure score (`summary.csv` `SKU-0LNJNANY`) | 37.3 (`37.28` in `app.py`) | `37.3` in React `ProductDetail` (`how unsure we are`) and `37.2820` (`37.3`) in `app.py` `_sku_confidence` after #68 (`UNCERTAINTY_WEIGHTS`); replaces stale `28.4` pre-#68 number. |
 
