@@ -31,7 +31,7 @@ Built for **R4 — Demand Forecasting for the New Product With No History** (Tal
 - **Explanations:** SHAP breakdown of each SKU's P50 into the analogue blend, a base value and its top 5 drivers (`explanations.csv`).
 - **Uncertainty ranking:** a 0–100 "unsure score" per SKU, from analogue distance, neighbour disagreement, range width and never-seen colours or materials, with two plain-English reasons each. The 10 least-confident SKUs go to `least_confident_10.csv`.
 - **Plain statements:** `explain.explain_text()` turns a forecast into short sentences a buyer can read: how many units to expect, the likely range, the 2–3 biggest reasons, how confident we are, how many to buy and any holiday week. Numbers are rounded and there is no P10/P50/P90 or SHAP jargon (`explain.py`).
-- **Dashboard:** a Streamlit app with five tabs: Overview, Product details, Buy plan, New product and Holiday impact (see [Dashboard](#dashboard-tabs) below).
+- **Dashboard:** two front ends over the same committed artifacts — the Streamlit app as the reference (`app.py`, five tabs; see [Dashboard](#dashboard-tabs) below) and `web/` as the Vite + React + TypeScript app that reads them with no backend, plus an optional live single-SKU API (`FULL_CODE/api.py`) for Create mode.
 
 ### Results on the honest holdout
 
@@ -205,6 +205,18 @@ python baseline/baseline.py
 
 `compare_models.py` needs predictions for the 107 dev SKUs. The submission covers the 150 new SKUs, which have no truth file, so scoring it gives 0.
 
+### Web dashboard
+
+```bash
+cd web && npm ci
+npm run dev
+npm run build && npx vite preview --port 4173
+npm test      # node --test, 57 tests
+npm run lint  # oxlint
+```
+
+`web/PARITY.md` is the side-by-side checklist against Streamlit.
+
 ---
 
 ## 3. How to run the tests
@@ -294,6 +306,18 @@ The tests do not run the real pack end to end. The real-data check is `run.py --
     ├── phase0_record.txt   # early environment snapshot (pip list); not used by the code
     ├── .streamlit/config.toml  # dashboard theme
     └── requirements.txt
+└── web/
+    ├── index.html
+    ├── package.json
+    ├── vite.config.ts
+    ├── PARITY.md           # side-by-side parity checklist against Streamlit
+    ├── README.md
+    ├── scripts/
+    │   └── copy_artifacts.mjs  # copies committed artifacts into public/artifacts before dev and build
+    └── src/
+        ├── routes/         # Overview, BuyPlan, NewProduct, ProductDetail, Holidays, Accuracy
+        ├── components/
+        └── lib/            # tested pure modules
 ```
 
 ### Data flow
@@ -318,7 +342,7 @@ flowchart LR
 
 ### Tech stack
 
-Python 3.13 · pandas · NumPy · scikit-learn (`GradientBoostingRegressor` with quantile loss, `GroupKFold`) · SHAP · joblib · Streamlit · matplotlib · pytest. There is no database, web service or external API.
+Python 3.13 · pandas · NumPy · scikit-learn (`GradientBoostingRegressor` with quantile loss, `GroupKFold`) · SHAP · joblib · Streamlit · matplotlib · pytest. The React app is a static build over the committed artifacts, with the optional local API (`FULL_CODE/api.py`) for live inference.
 
 ---
 
